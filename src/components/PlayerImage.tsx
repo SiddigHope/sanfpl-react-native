@@ -1,49 +1,96 @@
-import { Image } from 'expo-image';
-import React from 'react';
-import { StyleSheet } from 'react-native';
-/**
- * PlayerImage Component
- *
- * Props:
- *  - image (string): opta_code for player image (e.g., 'p12345', 'p54321')
- *  - size (number): default size (width & height)
- *  - width (number): optional width override
- *  - height (number): optional height override
- *
- * Example:
- *  <PlayerImage image="p54321.png" size={40} />
- *  <PlayerImage image="p12345.png" width={60} height={70} />
- */
+import { Ionicons } from '@expo/vector-icons';
+import { Image, type ImageStyle } from 'expo-image';
+import React, { useEffect, useState } from 'react';
+import {
+  StyleSheet,
+  View,
+  type DimensionValue,
+  type StyleProp,
+} from 'react-native';
+import { useTheme } from '@/src/context/ThemeContext';
 
-interface PlayerImageProps {
-  image?: string;
-  size?: number,
-  width?: number|string,
-  height?: number|string
+export interface PlayerImageProps {
+  image?: string | number;
+  size?: number;
+  width?: DimensionValue;
+  height?: DimensionValue;
+  borderRadius?: number;
+  marginRight?: number;
+  style?: StyleProp<ImageStyle>;
 }
 
-const PlayerImage = ({ image, size = 40, width, height }: PlayerImageProps) => {
-  // Get the image source from the map or fallback to default
+const PlayerImage: React.FC<PlayerImageProps> = ({
+  image,
+  size = 40,
+  width,
+  height,
+  borderRadius,
+  marginRight,
+  style,
+}) => {
+  const { colors, radii } = useTheme();
+  const [hasError, setHasError] = useState(false);
 
-  // Determine final dimensions
-  const logoWidth = width || size;
-  const logoHeight = height || size;
+  useEffect(() => {
+    setHasError(false);
+  }, [image]);
+
+  const resolvedWidth = width ?? size;
+  const resolvedHeight = height ?? size;
+  const resolvedRadius = borderRadius ?? radii.sm;
+
+  if (!image || hasError) {
+    const iconSize =
+      typeof resolvedWidth === 'number'
+        ? Math.max(16, Math.round(resolvedWidth * 0.48))
+        : 20;
+
+    return (
+      <View
+        style={[
+          styles.fallback,
+          {
+            width: resolvedWidth,
+            height: resolvedHeight,
+            borderRadius: resolvedRadius,
+            marginRight,
+            backgroundColor: colors.surfaceSubtle,
+            borderColor: colors.border,
+          },
+        ]}
+      >
+        <Ionicons name="person" size={iconSize} color={colors.textMuted} />
+      </View>
+    );
+  }
 
   return (
     <Image
       source={{
         uri: `https://resources.premierleague.com/premierleague25/photos/players/110x140/${image}.png`,
       }}
-      style={[styles.logo, { width: logoWidth, height: logoHeight }]}
-      contentFit='contain'
-      onError={(e) => console.log("PLAYER IMAGE ERROR:: ", e.error)}
+      style={[
+        {
+          width: resolvedWidth,
+          height: resolvedHeight,
+          borderRadius: resolvedRadius,
+          marginRight,
+        },
+        style,
+      ]}
+      contentFit="contain"
+      transition={180}
+      onError={() => setHasError(true)}
     />
   );
 };
 
 const styles = StyleSheet.create({
-  logo: {
-    borderRadius: 6,
+  fallback: {
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
   },
 });
 

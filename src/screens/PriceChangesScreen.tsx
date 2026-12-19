@@ -1,442 +1,691 @@
-import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
+import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useMemo, useState } from 'react';
-import { useTranslation } from 'react-i18next';
-import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, TextInput, TouchableOpacity, View } from 'react-native';
-import { PlayerRowStats } from '../components/PlayerRowStats';
-import { APP_CONFIG } from '../config/constants';
+import {
+  FlatList,
+  Pressable,
+  RefreshControl,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { TabularNums } from '@/constants/theme';
+import { useLanguage } from '@/src/context/LanguageContext';
+import { useTheme } from '@/src/context/ThemeContext';
+import PlayerImage from '../components/PlayerImage';
+import {
+  FplStatusBanner,
+  PositionBadge,
+  ScalePressable,
+  SegmentedControl,
+  SkeletonList,
+  type SegmentedOption,
+} from '../components/ui';
 import { useFPLStore } from '../stores/fplStore';
+import { useWatchlistStore } from '../stores/watchlistStore';
+import { formatCompactTransfers } from '../utils/fplHelpers';
 import { normalize } from '../utils/normalizePlayerName';
+import {
+  buildPriceChangeList,
+  type PriceChangePlayerItem,
+  type PriceChangeSort,
+  type PriceChangeTab,
+} from '../utils/priceChangeUtils';
 
 type Position = 'ALL' | 'GK' | 'DEF' | 'MID' | 'FWD';
-type PredictedStatus = 'rise_soon' | 'drop_soon' | 'rising' | 'dropping' | 'stable' | 'already_raised' | 'already_dropped';
+const POSITIONS: Position[] = ['ALL', 'GK', 'DEF', 'MID', 'FWD'];
+const DEFAULT_MAX_ITEMS = 80;
 
-interface EnrichedPlayer {
-  id: number;
-  web_name: string;
-  team_short_name: string;
-  position: string;
-  now_cost: number;
-  photo: string;
-  predicted_status: PredictedStatus;
-  progress: number;
-  code: number;
-  total_points: number | any;
-  form: number | any;
-  creativity: number | any;
-  threat: number | any;
-}
-
-
-export const tabs: (PredictedStatus | 'all')[] = [
-  'all',
-  'rise_soon',
-  'drop_soon',
-  // 'rising',
-  // 'dropping',
-  'already_raised',
-  'already_dropped',
-];
-
-export default function PriceChangesScreen() {
-  const { t } = useTranslation();
+export default function PriceChangesScreen({ navigation, route }: any) {
+  const { t, isRTL } = useLanguage();
+  const { colors, radii, shadows, typography } = useTheme();
   const { players, teams, isLoading, fetchGlobalData } = useFPLStore();
+  const { watchedIds, hydrateWatchlist, toggleWatchlist } = useWatchlistStore();
+
+  useEffect(() => {
+    hydrateWatchlist();
+  }, [hydrateWatchlist]);
+
+  const [activeTab, setActiveTab] = useState<PriceChangeTab>(
+    route?.params?.initialTab === 'falls' ? 'falls' : 'rises'
+  );
+  const [sortBy, setSortBy] = useState<PriceChangeSort>(
+    route?.params?.sortBy === 'transfers' ? 'transfers' : 'target'
+  );
   const [selectedPosition, setSelectedPosition] = useState<Position>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
-  // new:
-  const [computing, setComputing] = useState(false);
-  const [enrichedPlayersCache, setEnrichedPlayersCache] = useState<EnrichedPlayer[]>([]);
-  const [activeTab, setActiveTab] = useState<PredictedStatus | 'all'>('all');
 
-  // compute enriched players (async-ish) and cache them so screen mounts instantly
   useEffect(() => {
-    if (!players || players.length === 0 || !teams || teams.length === 0) {
-      setEnrichedPlayersCache([]);
-      return;
+    if (route?.params?.initialTab === 'rises' || route?.params?.initialTab === 'falls') {
+      setActiveTab(route.params.initialTab);
     }
-
-    setComputing(true);
-
-    // small timeout so the UI mounts quickly, then we compute heavy map
-    const t = setTimeout(() => {
-      const enriched = players.map(player => {
-        const team = teams.find(t => t.id === player.team);
-        // build safe photo URL (player.photo is like "12345.jpg" or "p12345.jpg")
-        const rawPhoto = String(player.code ?? '');
-        const num = rawPhoto.replace(/^p/, '').replace('.jpg', '').padStart(6, '0'); // pad
-
-        const { status, progress } = calculatePredictedStatus(player);
-
-        return {
-          id: player.id,
-          web_name: player.web_name,
-          team_short_name: team?.short_name || '',
-          position: ['GK', 'DEF', 'MID', 'FWD'][player.element_type - 1],
-          now_cost: Number(player.now_cost ?? 0),
-          photo: '',
-          predicted_status: status,
-          progress,
-          code: player.code ?? 0,
-          creativity: player.creativity,
-          threat: player.threat,
-          total_points: player.total_points,
-          form: player.form,
-          // carry-through other useful fields for UI if needed:
-          transfers_in_event: Number(player.transfers_in_event ?? 0),
-          transfers_out_event: Number(player.transfers_out_event ?? 0),
-          selected_by_percent: player.selected_by_percent ?? '0',
-        } as EnrichedPlayer;
-      });
-
-      setEnrichedPlayersCache(enriched);
-      setComputing(false);
-    }, 60); // tiny delay
-
-    return () => clearTimeout(t);
-  }, [players, teams, selectedPosition, searchQuery]);
-
-  const filteredAndSortedPlayers = useMemo(() => {
-    const list = enrichedPlayersCache || [];
-    const filtered = list.filter(player => {
-      const matchesPosition = selectedPosition === 'ALL' || player.position === selectedPosition;
-      const q = normalize(searchQuery.trim());
-      const name = normalize(player.web_name);
-      const team = normalize(player.team_short_name);
-      const matchesSearch = q === '' || name.includes(q) || team.includes(q);
-      // const matchesSearch = q === '' || player.web_name.toLowerCase().includes(q) || player.team_short_name.toLowerCase().includes(q);
-      return matchesPosition && matchesSearch;
-    });
-
-    const statusPriority: Record<PredictedStatus, number> = {
-      rise_soon: 0,
-      rising: 1,
-      drop_soon: 2,
-      dropping: 3,
-      already_raised: 4,
-      already_dropped: 5,
-      stable: 6
-    };
-
-    return filtered.sort((a, b) => {
-      const p = statusPriority[a.predicted_status] - statusPriority[b.predicted_status];
-      if (p !== 0) return p;
-      return b.progress - a.progress;
-    });
-  }, [enrichedPlayersCache, selectedPosition, searchQuery]);
-
-
-  // const calculatePredictedStatus = (player: any): { status: PredictedStatus; progress: number } => {
-  //   const NTI = player.transfers_in_event - player.transfers_out_event;
-  //   const riseThreshold = 300000;
-  //   const dropThreshold = Math.max(player.selected_by_percent * 10000, 10000);
-
-  //   const riseRatio = NTI / riseThreshold;
-  //   const dropRatio = -NTI / dropThreshold;
-
-  //   if (riseRatio >= 1) return { status: 'rise_soon', progress: 1 };
-  //   if (dropRatio >= 1) return { status: 'drop_soon', progress: 1 };
-  //   if (riseRatio > 0) return { status: 'rising', progress: riseRatio };
-  //   if (dropRatio > 0) return { status: 'dropping', progress: dropRatio };
-  //   return { status: 'stable', progress: 0 };
-  // };
-
-  const calculatePredictedStatus = (player: any): { status: PredictedStatus; progress: number } => {
-    // Defensive parsing
-    const transfersIn = Number(player.transfers_in_event ?? 0);
-    const transfersOut = Number(player.transfers_out_event ?? 0);
-    const NTI = transfersIn - transfersOut;
-
-    // Ownership in fraction (e.g., 0.05 for 5%)
-    const ownershipPct = (parseFloat(String(player.selected_by_percent ?? '0')) / 100) || 0.001;
-
-    // Base thresholds (community-estimates)
-    // const baseRise = 300000; // baseline net transfers for a mainstream player
-    // const baseDrop = 10000;  // baseline for drop (scaled by ownership)
-
-    const baseRise = 80000;
-    const baseDrop = 20000;
-
-    // Adjust thresholds by ownership:
-    // Lower ownership -> easier to trigger a rise (less net transfers needed)
-    // Higher ownership -> requires more net transfers to trigger a rise
-    // const riseThreshold = Math.max(5000, Math.round(baseRise * Math.max(0.2, ownershipPct / 0.05)));
-    // const dropThreshold = Math.max(baseDrop, Math.round(baseDrop * Math.max(0.5, ownershipPct * 1000)));
-    const riseThreshold = Math.max(15000, Math.round(baseRise * Math.max(0.4, ownershipPct / 0.05)));
-    const dropThreshold = Math.max(10000, Math.round(baseDrop * Math.max(0.4, ownershipPct / 0.05)));
-    // Locking / recent price-change protection:
-    // Some players are price-protected after recent changes; check cost change fields:
-    const changedThisEvent = Number(player.cost_change_event ?? 0);
-    const changedSinceStart = Number(player.cost_change_start ?? 0);
-    const recentlyChanged = Math.abs(changedThisEvent) >= 1 || Math.abs(changedSinceStart) >= 1;
-    if (recentlyChanged) {
-      // if price has already moved recently, reduce sensitivity (avoid false positives)
-      // We still compute, but bias toward stable
+    if (route?.params?.sortBy === 'target' || route?.params?.sortBy === 'transfers') {
+      setSortBy(route.params.sortBy);
     }
+  }, [route?.params?.initialTab, route?.params?.sortBy]);
 
-    const riseRatio = NTI / riseThreshold;
-    const dropRatio = -NTI / dropThreshold;
-
-    // clamp progress reasonably
-    const clamp = (v: number) => Math.max(0, Math.min(1, v));
-
-    // If NTI is very small, treat as stable
-    if (Math.abs(NTI) < Math.max(10, Math.round(ownershipPct * 1000))) {
-      return { status: 'stable', progress: 0 };
+  useEffect(() => {
+    if (!players.length) {
+      fetchGlobalData();
     }
+  }, [players.length, fetchGlobalData]);
 
-    // Detect already changed
-    const costDiff = player.cost_change_event ?? 0; // +1 or -1 if changed
-    if (costDiff > 0) return { status: 'already_raised', progress: 1 };
-    if (costDiff < 0) return { status: 'already_dropped', progress: 1 };
+  const enrichedList = useMemo(
+    () => buildPriceChangeList(players, teams),
+    [players, teams]
+  );
 
-    if (riseRatio >= 1) return { status: 'rise_soon', progress: 1 };
-    if (dropRatio >= 1) return { status: 'drop_soon', progress: 1 };
-    if (riseRatio > 0) return { status: 'rising', progress: clamp(riseRatio) };
-    if (dropRatio > 0) return { status: 'dropping', progress: clamp(dropRatio) };
+  const tabOptions: SegmentedOption<PriceChangeTab>[] = useMemo(
+    () => [
+      { value: 'rises', label: t('predicted_rises'), icon: 'trending-up' },
+      { value: 'falls', label: t('predicted_falls'), icon: 'trending-down' },
+    ],
+    [t]
+  );
 
-    return { status: 'stable', progress: 0 };
-  };
+  const tabPlayers = useMemo(() => {
+    const q = normalize(searchQuery.trim());
+    return enrichedList.filter((item) => {
+      const matchesTab =
+        activeTab === 'rises'
+          ? item.direction === 'rise' && (item.transfersIn > 0 || item.alreadyChanged)
+          : item.direction === 'fall' && (item.transfersOut > 0 || item.alreadyChanged);
 
-
-  // const getStatusColor = (status: PredictedStatus): string => {
-  //   switch (status) {
-  //     case 'rise_soon':
-  //     case 'rising':
-  //       return APP_CONFIG.THEME.LIGHT.success;
-  //     case 'drop_soon':
-  //     case 'dropping':
-  //       return APP_CONFIG.THEME.LIGHT.error;
-  //     default:
-  //       return APP_CONFIG.THEME.LIGHT.card;
-  //   }
-  // };
-
-  // the bellow function is replaced with the above useEffect (it runs whenever players or teams change)
-  // const getEnrichedPlayers = (): EnrichedPlayer[] => {
-  //   return players
-  //     .map(player => {
-  //       const team = teams.find(t => t.id === player.team);
-  //       const { status, progress } = calculatePredictedStatus(player);
-  //       return {
-  //         id: player.id,
-  //         web_name: player.web_name,
-  //         team_short_name: team?.short_name || '',
-  //         position: ['GK', 'DEF', 'MID', 'FWD'][player.element_type - 1],
-  //         now_cost: player.now_cost,
-  //         photo: player.code,
-  //         predicted_status: status,
-  //         progress,
-  //         opta_code: player.opta_code,
-  //         code: player.code
-  //       };
-  //     })
-  //     .filter(player => {
-  //       const matchesPosition = selectedPosition === 'ALL' || player.position === selectedPosition;
-  //       const matchesSearch = player.web_name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-  //         player.team_short_name.toLowerCase().includes(searchQuery.toLowerCase());
-  //       return matchesPosition && matchesSearch;
-  //     })
-  //     .sort((a, b) => {
-  //       // Sort by status priority and progress
-  //       const statusPriority = {
-  //         rise_soon: 0,
-  //         rising: 1,
-  //         drop_soon: 2,
-  //         dropping: 3,
-  //         stable: 4
-  //       };
-  //       return statusPriority[a.predicted_status] - statusPriority[b.predicted_status] ||
-  //         b.progress - a.progress;
-  //     });
-  // };
-
-
-  const getStatusColor = (status: PredictedStatus): string => {
-    switch (status) {
-      case 'rise_soon': return '#22c55e';
-      case 'drop_soon': return '#ef4444';
-      case 'rising': return '#86efac';
-      case 'dropping': return '#fca5a5';
-      case 'already_raised': return '#16a34a';
-      case 'already_dropped': return '#dc2626';
-      case 'stable': return '#a1a1aa';
-      default: return '#3b82f6';
-    }
-  };
-
-  const positions: Position[] = ['ALL', 'GK', 'DEF', 'MID', 'FWD'];
-
-  const renderStatusGroup = (players: EnrichedPlayer[]) => {
-    // const filteredPlayers = players.filter(p => p.predicted_status === status);
-    const filteredPlayers = activeTab === 'all'
-      ? players.filter(p =>
-        p.predicted_status === 'rise_soon' || p.predicted_status === 'drop_soon'
-      ).slice(0, 10)
-      : players.filter(p => p.predicted_status === activeTab);
-
-    if (filteredPlayers.length === 0) return null;
-
-    const getStatusTitle = (tab: string) => {
-      switch (tab) {
-        case 'rise_soon': return '🔼 Likely to Rise';
-        case 'drop_soon': return '🔽 Likely to Drop';
-        case 'rising': return '📈 Rising';
-        case 'dropping': return '📉 Dropping';
-        case 'already_raised': return '✅ Already Raised';
-        case 'already_dropped': return '🔻 Already Dropped';
-        case 'stable': return '➖ Stable';
-        default: return 'All';
+      if (!matchesTab) return false;
+      if (selectedPosition !== 'ALL' && item.position !== selectedPosition) {
+        return false;
       }
-    };
+      if (q) {
+        const matchesName = normalize(item.web_name).includes(q);
+        const matchesTeam = normalize(item.team_short_name).includes(q);
+        if (!matchesName && !matchesTeam) return false;
+      }
+      return true;
+    });
+  }, [enrichedList, activeTab, selectedPosition, searchQuery]);
+
+  const sortedPlayers = useMemo(() => {
+    const sorted = [...tabPlayers].sort((a, b) => {
+      if (sortBy === 'transfers') {
+        return activeTab === 'rises'
+          ? b.transfersIn - a.transfersIn || b.netTransfers - a.netTransfers
+          : b.transfersOut - a.transfersOut || a.netTransfers - b.netTransfers;
+      }
+      if (a.alreadyChanged !== b.alreadyChanged) {
+        return a.alreadyChanged ? -1 : 1;
+      }
+      if (b.targetPercent !== a.targetPercent) {
+        return b.targetPercent - a.targetPercent;
+      }
+      return activeTab === 'rises'
+        ? b.netTransfers - a.netTransfers
+        : a.netTransfers - b.netTransfers;
+    });
+
+    return searchQuery.trim() ? sorted : sorted.slice(0, DEFAULT_MAX_ITEMS);
+  }, [tabPlayers, sortBy, activeTab, searchQuery]);
+
+  const summaryCounts = useMemo(() => {
+    let nearTarget = 0;
+    let changedCount = 0;
+    for (const item of tabPlayers) {
+      if (item.targetPercent >= 90 && !item.alreadyChanged) {
+        nearTarget += 1;
+      }
+      if (item.alreadyChanged) {
+        changedCount += 1;
+      }
+    }
+    return { nearTarget, changedCount };
+  }, [tabPlayers]);
+
+  const renderCard = ({ item }: { item: PriceChangePlayerItem }) => {
+    const isRise = activeTab === 'rises';
+    const accentColor = isRise ? colors.priceRise : colors.priceFall;
+    const softColor = isRise ? colors.priceRiseSoft : colors.priceFallSoft;
+    const priceMillions = (item.now_cost / 10).toFixed(1);
+    const changeAmount = (Math.abs(item.costChangeEvent) / 10).toFixed(1);
+    const barPct = `${Math.round(item.progressFill * 100)}%` as `${number}%`;
+
+    const statusText = item.alreadyChanged
+      ? item.costChangeEvent > 0
+        ? t('risen_today', { amount: changeAmount })
+        : t('fallen_today', { amount: changeAmount })
+      : isRise
+        ? t('percent_to_rise', { pct: item.targetPercent })
+        : t('percent_to_fall', { pct: item.targetPercent });
+
+    const transferDisplay =
+      sortBy === 'transfers'
+        ? isRise
+          ? `+${formatCompactTransfers(item.transfersIn)}`
+          : `-${formatCompactTransfers(item.transfersOut)}`
+        : formatCompactTransfers(item.netTransfers, true);
 
     return (
-      <View style={styles.statusGroup}>
-        {/* <ThemedText style={styles.groupTitle}>{getStatusTitle()}</ThemedText> */}
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} className="flex-row mb-3">
-          {tabs.map(tab => (
-            <TouchableOpacity
-              key={tab}
-              onPress={() => setActiveTab(tab)}
+      <ScalePressable
+        onPress={() =>
+          navigation.navigate('PlayerInfo', {
+            playerId: item.id,
+            playerName: item.web_name,
+          })
+        }
+        haptic="selection"
+        scaleTo={0.985}
+        style={styles.cardWrap}
+      >
+        <View
+          style={[
+            styles.card,
+            shadows.sm,
+            {
+              backgroundColor: colors.surface,
+              borderColor: item.alreadyChanged ? accentColor : colors.border,
+              borderWidth: item.alreadyChanged ? 1.2 : StyleSheet.hairlineWidth,
+              borderRadius: radii.md,
+            },
+          ]}
+        >
+          <View style={styles.cardTopRow}>
+            <View
               style={[
-                styles.filterButton,
-                tab === activeTab && styles.filterButtonActive
+                styles.avatarBox,
+                {
+                  backgroundColor: colors.surfaceSubtle,
+                  borderColor: colors.hairline,
+                  borderRadius: radii.sm,
+                },
               ]}
             >
-              <ThemedText
+              <PlayerImage width={38} height={46} image={item.code} />
+            </View>
+
+            <View style={styles.identityCol}>
+              <Text
+                numberOfLines={1}
+                style={[typography.bodySemibold, { color: colors.text }]}
+              >
+                {item.web_name}
+              </Text>
+              <View style={styles.metaRow}>
+                <Text
+                  style={[
+                    typography.captionMedium,
+                    { color: colors.textSecondary },
+                  ]}
+                >
+                  {item.team_short_name}
+                </Text>
+                <PositionBadge position={item.position} />
+                <Text
+                  style={[
+                    typography.caption,
+                    TabularNums,
+                    { color: colors.textMuted },
+                  ]}
+                >
+                  {item.selected_by_percent}%
+                </Text>
+              </View>
+            </View>
+
+            <View style={styles.metricsCol}>
+              <Text
                 style={[
-                  styles.filterText,
-                  tab === activeTab && styles.filterTextActive
+                  typography.bodySemibold,
+                  TabularNums,
+                  { color: colors.text },
                 ]}
               >
-                {tab === 'all' ? 'All' : getStatusTitle(tab)}
-              </ThemedText>
-            </TouchableOpacity>
-          ))}
-        </ScrollView>
-        {filteredPlayers.map(player => (
-          <>
-          <PlayerRowStats
-            height={80}
-            key={player.id}
-            name={player.web_name}
-            player={player}
-            form={player.form}
-            points={player.total_points}
-            team={player.team_short_name}
-            position={player.position}
-            price={player.now_cost}
-            showPhoto={true}
-            status={player.predicted_status}
-            statusColor={getStatusColor(player.predicted_status)}
-            progress={player.progress}
-          />
-          <View style={{height: 1, width: '100%', backgroundColor: '#e3e3e3'}} />
-          </>
-        ))}
-      </View>
+                £{priceMillions}m
+              </Text>
+              <Text
+                style={[
+                  typography.captionMedium,
+                  TabularNums,
+                  { color: accentColor },
+                ]}
+              >
+                {transferDisplay}
+              </Text>
+            </View>
+
+            <Pressable
+              onPress={(e: any) => {
+                e?.stopPropagation?.();
+                toggleWatchlist(item.id);
+              }}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel={t('watchlist_add')}
+              style={styles.watchStarBtn}
+            >
+              <Ionicons
+                name={watchedIds.includes(item.id) ? 'star' : 'star-outline'}
+                size={18}
+                color={
+                  watchedIds.includes(item.id)
+                    ? colors.warning
+                    : colors.textMuted
+                }
+              />
+            </Pressable>
+          </View>
+
+          <View style={styles.progressSection}>
+            <View style={styles.progressLabelRow}>
+              <View
+                style={[
+                  styles.statusBadge,
+                  {
+                    backgroundColor: softColor,
+                    borderRadius: radii.pill,
+                  },
+                ]}
+              >
+                <Ionicons
+                  name={isRise ? 'trending-up' : 'trending-down'}
+                  size={12}
+                  color={accentColor}
+                />
+                <Text
+                  style={[
+                    typography.micro,
+                    TabularNums,
+                    { color: accentColor },
+                  ]}
+                >
+                  {statusText}
+                </Text>
+              </View>
+
+              <Text
+                style={[
+                  typography.captionMedium,
+                  TabularNums,
+                  { color: accentColor },
+                ]}
+              >
+                {item.targetPercent}%
+              </Text>
+            </View>
+
+            <View
+              style={[
+                styles.track,
+                {
+                  backgroundColor: colors.surfaceSubtle,
+                  borderRadius: radii.pill,
+                },
+              ]}
+            >
+              <View
+                style={[
+                  styles.fill,
+                  {
+                    width: barPct,
+                    backgroundColor: accentColor,
+                    borderRadius: radii.pill,
+                  },
+                ]}
+              />
+            </View>
+          </View>
+        </View>
+      </ScalePressable>
     );
   };
 
-  return (
-    <ThemedView
-      style={styles.container}
+  const renderHeader = () => (
+    <View
+      style={[
+        styles.headerWrap,
+        {
+          backgroundColor: colors.background,
+          borderBottomColor: colors.hairline,
+        },
+      ]}
     >
-      <ScrollView
-        style={styles.container}
+      <SegmentedControl
+        options={tabOptions}
+        value={activeTab}
+        onChange={setActiveTab}
+      />
+
+      <View
+        style={[
+          styles.searchBar,
+          {
+            backgroundColor: colors.surface,
+            borderColor: colors.border,
+            borderRadius: radii.md,
+          },
+        ]}
+      >
+        <Ionicons name="search-outline" size={18} color={colors.textMuted} />
+        <TextInput
+          style={[
+            styles.searchInput,
+            { color: colors.text, writingDirection: isRTL ? 'rtl' : 'ltr' },
+          ]}
+          placeholder={t('search_player_or_team')}
+          placeholderTextColor={colors.textMuted}
+          value={searchQuery}
+          onChangeText={setSearchQuery}
+        />
+        {searchQuery.length > 0 && (
+          <Pressable onPress={() => setSearchQuery('')} hitSlop={8}>
+            <Ionicons name="close-circle" size={18} color={colors.textMuted} />
+          </Pressable>
+        )}
+      </View>
+
+      <View style={styles.filterRow}>
+        <View style={styles.posRow}>
+          {POSITIONS.map((pos) => {
+            const isActive = pos === selectedPosition;
+            return (
+              <ScalePressable
+                key={pos}
+                onPress={() => setSelectedPosition(pos)}
+                haptic="selection"
+                scaleTo={0.96}
+                style={styles.posWrap}
+              >
+                <View
+                  style={[
+                    styles.posChip,
+                    {
+                      backgroundColor: isActive
+                        ? colors.primarySoft
+                        : colors.surfaceSubtle,
+                      borderColor: isActive ? colors.primary : colors.border,
+                      borderRadius: radii.sm,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      typography.micro,
+                      { color: isActive ? colors.primary : colors.textSecondary },
+                    ]}
+                  >
+                    {pos === 'ALL' ? t('all') : pos}
+                  </Text>
+                </View>
+              </ScalePressable>
+            );
+          })}
+        </View>
+
+        <ScalePressable
+          onPress={() =>
+            setSortBy((prev) => (prev === 'target' ? 'transfers' : 'target'))
+          }
+          haptic="selection"
+          scaleTo={0.96}
+        >
+          <View
+            style={[
+              styles.sortPill,
+              {
+                backgroundColor: colors.surface,
+                borderColor: colors.border,
+                borderRadius: radii.sm,
+              },
+            ]}
+          >
+            <Ionicons name="swap-vertical" size={14} color={colors.primary} />
+            <Text style={[typography.micro, { color: colors.text }]}>
+              {sortBy === 'target' ? t('sort_target_pct') : t('sort_gw_transfers')}
+            </Text>
+          </View>
+        </ScalePressable>
+      </View>
+
+      <View
+        style={[
+          styles.summaryStrip,
+          {
+            backgroundColor: colors.surface,
+            borderColor: colors.border,
+            borderRadius: radii.md,
+          },
+        ]}
+      >
+        <View style={styles.summaryCell}>
+          <Text style={[typography.caption, { color: colors.textSecondary }]}>
+            {t('near_change_count')}
+          </Text>
+          <Text
+            style={[
+              typography.statValue,
+              TabularNums,
+              {
+                color:
+                  activeTab === 'rises' ? colors.priceRise : colors.priceFall,
+              },
+            ]}
+          >
+            {summaryCounts.nearTarget}
+          </Text>
+        </View>
+
+        <View
+          style={[styles.summaryDivider, { backgroundColor: colors.hairline }]}
+        />
+
+        <View style={styles.summaryCell}>
+          <Text style={[typography.caption, { color: colors.textSecondary }]}>
+            {t('changed_this_gw')}
+          </Text>
+          <Text
+            style={[typography.statValue, TabularNums, { color: colors.text }]}
+          >
+            {summaryCounts.changedCount}
+          </Text>
+        </View>
+      </View>
+    </View>
+  );
+
+  if (isLoading && players.length === 0) {
+    return (
+      <View style={[styles.container, { backgroundColor: colors.background }]}>
+        {renderHeader()}
+        <View style={styles.loadingWrap}>
+          <SkeletonList count={6} />
+        </View>
+      </View>
+    );
+  }
+
+  return (
+    <View style={[styles.container, { backgroundColor: colors.background }]}>
+      {renderHeader()}
+      <FplStatusBanner onRetry={fetchGlobalData} />
+
+      <FlatList
+        data={sortedPlayers}
+        keyExtractor={(item) => item.id.toString()}
+        renderItem={renderCard}
+        contentContainerStyle={styles.listContent}
+        showsVerticalScrollIndicator={false}
         refreshControl={
           <RefreshControl
             refreshing={isLoading}
             onRefresh={fetchGlobalData}
+            tintColor={colors.primary}
+            colors={[colors.primary]}
           />
         }
-      stickyHeaderIndices={[0]}
-      >
-        <ThemedView style={styles.header}>
-          <View style={{ margin: 16, marginBottom: 0 }}>
-            {/* <ThemedText style={styles.title}>Price Change Predictions</ThemedText> */}
-            <TextInput
-              style={styles.searchInput}
-              placeholder="Search player or team..."
-              value={searchQuery}
-              onChangeText={setSearchQuery}
-              placeholderTextColor="#666"
+        ListEmptyComponent={
+          <View style={styles.emptyState}>
+            <Ionicons
+              name="analytics-outline"
+              size={32}
+              color={colors.textMuted}
             />
+            <Text style={[typography.bodyMedium, { color: colors.text }]}>
+              {t('no_price_movers')}
+            </Text>
+            <Text
+              style={[
+                typography.caption,
+                { color: colors.textSecondary, textAlign: 'center' },
+              ]}
+            >
+              {t('no_price_movers_sub')}
+            </Text>
           </View>
-        </ThemedView>
-
-        {isLoading || computing ? (
-          <View style={{ padding: 24, alignItems: 'center' }}>
-            <ActivityIndicator size="large" color={APP_CONFIG.THEME.LIGHT.primary} />
-            <ThemedText style={{ marginTop: 12 }}>
-              {isLoading ? t('loading_data') : t('calculating_predictions')}
-            </ThemedText>
-          </View>
-        ) : (
-          <View style={styles.content}>
-            {renderStatusGroup(filteredAndSortedPlayers)}
-          </View>
-        )}
-      </ScrollView>
-    </ThemedView>
+        }
+      />
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    // backgroundColor: '#FFF'
   },
-  header: {
-    // padding: 16,
-    // marginBottom: 8,
+  headerWrap: {
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    paddingBottom: 10,
+    gap: 10,
+    borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  title: {
-    fontSize: 24,
-    fontWeight: 'bold',
-    marginBottom: 16,
+  searchBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    height: 40,
+    paddingHorizontal: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    gap: 8,
   },
   searchInput: {
-    height: 40,
-    backgroundColor: '#F3F4F6',
-    borderRadius: 8,
-    paddingHorizontal: 12,
-    // marginBottom: 8,
-  },
-  filterContainer: {
-    flexDirection: 'row',
-    justifyContent: 'space-around',
-    paddingHorizontal: 16,
-    marginBottom: 16,
-  },
-  filterButton: {
-    paddingVertical: 5,
-    paddingHorizontal: 10,
-    marginHorizontal: 4,
-    borderRadius: 6,
-    // backgroundColor: '#E9E9EB',
-    backgroundColor: 'rgba(0, 0, 0, 0.2)',
-    borderWidth: 0.5,
-    borderColor: '#888',
-  },
-  filterButtonActive: {
-    backgroundColor: APP_CONFIG.THEME.LIGHT.primary,
-  },
-  filterText: {
+    flex: 1,
     fontSize: 14,
-    fontWeight: '500',
+    height: '100%',
   },
-  filterTextActive: {
-    color: '#FFFFFF',
+  filterRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
   },
-  content: {
-    padding: 16,
+  posRow: {
+    flex: 1,
+    flexDirection: 'row',
+    gap: 6,
   },
-  statusGroup: {
-    marginBottom: 24,
+  posWrap: {
+    flex: 1,
   },
-  groupTitle: {
-    fontSize: 18,
-    fontWeight: '600',
-    marginBottom: 12,
+  posChip: {
+    paddingVertical: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  sortPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  summaryStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 8,
+    paddingHorizontal: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  summaryCell: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 4,
+  },
+  summaryDivider: {
+    width: StyleSheet.hairlineWidth,
+    height: 18,
+    marginHorizontal: 10,
+  },
+  loadingWrap: {
+    paddingTop: 12,
+  },
+  listContent: {
+    paddingHorizontal: 16,
+    paddingTop: 10,
+    paddingBottom: 32,
+    gap: 10,
+  },
+  cardWrap: {
+    width: '100%',
+  },
+  card: {
+    padding: 12,
+    gap: 10,
+  },
+  cardTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  avatarBox: {
+    width: 42,
+    height: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: StyleSheet.hairlineWidth,
+    overflow: 'hidden',
+  },
+  identityCol: {
+    flex: 1,
+    gap: 4,
+  },
+  metaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  metricsCol: {
+    alignItems: 'flex-end',
+    gap: 3,
+  },
+  progressSection: {
+    gap: 6,
+  },
+  progressLabelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  statusBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+  },
+  track: {
+    height: 6,
+    width: '100%',
+    overflow: 'hidden',
+  },
+  fill: {
+    height: '100%',
+  },
+  emptyState: {
+    padding: 40,
+    alignItems: 'center',
+    gap: 8,
+  },
+  watchStarBtn: {
+    padding: 4,
+    marginStart: 2,
   },
 });

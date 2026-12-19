@@ -1,49 +1,89 @@
-import { Image } from 'expo-image';
-import React from 'react';
-import { StyleSheet } from 'react-native';
-/**
- * PlayerImage Component
- *
- * Props:
- *  - image (string): opta_code for player image (e.g., 'p12345', 'p54321')
- *  - size (number): default size (width & height)
- *  - width (number): optional width override
- *  - height (number): optional height override
- *
- * Example:
- *  <PlayerImage image="p54321.png" size={40} />
- *  <PlayerImage image="p12345.png" width={60} height={70} />
- */
+import { Ionicons } from '@expo/vector-icons';
+import { Image, type ImageStyle } from 'expo-image';
+import React, { useEffect, useState } from 'react';
+import {
+  StyleSheet,
+  View,
+  type DimensionValue,
+  type StyleProp,
+} from 'react-native';
+import { useTheme } from '@/src/context/ThemeContext';
 
-interface PlayerImageProps {
-  image?: string;
-  size?: number,
-  width?: number|string,
-  height?: number|string
+export interface TeamShirtProps {
+  image?: string | number;
+  size?: number;
+  width?: DimensionValue;
+  height?: DimensionValue;
+  style?: StyleProp<ImageStyle>;
 }
 
-const TeamShirt = ({ image, size = 40, width, height }: PlayerImageProps) => {
-  // Get the image source from the map or fallback to default
+const TeamShirt: React.FC<TeamShirtProps> = ({
+  image,
+  size = 40,
+  width,
+  height,
+  style,
+}) => {
+  const { colors, radii } = useTheme();
+  const [hasError, setHasError] = useState(false);
 
-  // Determine final dimensions
-  const logoWidth = width || size;
-  const logoHeight = height || size;
+  useEffect(() => {
+    setHasError(false);
+  }, [image]);
+
+  const resolvedWidth = width ?? size;
+  const resolvedHeight = height ?? size;
+
+  if (!image || hasError) {
+    const iconSize =
+      typeof resolvedWidth === 'number'
+        ? Math.max(16, Math.round(resolvedWidth * 0.55))
+        : 22;
+
+    return (
+      <View
+        style={[
+          styles.fallback,
+          {
+            width: resolvedWidth,
+            height: resolvedHeight,
+            borderRadius: radii.xs,
+          },
+        ]}
+      >
+        <Ionicons name="shirt-outline" size={iconSize} color={colors.textMuted} />
+      </View>
+    );
+  }
 
   return (
     <Image
       source={{
         uri: `https://fantasy.premierleague.com/dist/img/shirts/standard/shirt_${image}-110.png`,
       }}
-      style={[styles.logo, { width: logoWidth, height: logoHeight }]}
-      contentFit='contain'
-      onError={(e) => console.log("PLAYER IMAGE ERROR:: ", e.error)}
+      style={[
+        styles.shirt,
+        {
+          width: resolvedWidth,
+          height: resolvedHeight,
+          borderRadius: radii.xs,
+        },
+        style,
+      ]}
+      contentFit="contain"
+      transition={150}
+      onError={() => setHasError(true)}
     />
   );
 };
 
 const styles = StyleSheet.create({
-  logo: {
-    borderRadius: 6,
+  shirt: {
+    overflow: 'hidden',
+  },
+  fallback: {
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 });
 

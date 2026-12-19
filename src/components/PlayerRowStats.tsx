@@ -1,29 +1,29 @@
-import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
-import { Ionicons } from '@expo/vector-icons';
-import React, { useEffect, useMemo, useState } from 'react';
-import { StyleSheet, TouchableOpacity, View } from 'react-native';
-import { useThemeStore } from '../stores/themeStore';
+import React, { useMemo } from 'react';
+import { StyleSheet, Text, View } from 'react-native';
+import { TabularNums } from '@/constants/theme';
+import { useLanguage } from '@/src/context/LanguageContext';
+import { useTheme } from '@/src/context/ThemeContext';
 import useNav from '../utils/navigationHelper';
 import PlayerImage from './PlayerImage';
+import { PositionBadge, PriceDeltaBadge, ScalePressable } from './ui';
 
-interface PlayerRowStatsProps {
+export interface PlayerRowStatsProps {
   name: string;
   team: string;
-  position: string;
+  position: string | number;
   price: number;
   points: number;
   form: string;
   onPress?: () => void;
   selected?: boolean;
-  player?: any | object;
+  player?: any;
   photo?: string | object;
   showPhoto?: boolean;
-  statusColor?: string | any;
+  statusColor?: string;
   disabled?: boolean;
-  progress?: number | any;
-  height?: number | any;
-  status?: string | any;
+  progress?: number;
+  height?: number;
+  status?: string;
 }
 
 export const PlayerRowStats: React.FC<PlayerRowStatsProps> = ({
@@ -32,39 +32,33 @@ export const PlayerRowStats: React.FC<PlayerRowStatsProps> = ({
   team,
   position,
   price,
-  points,
-  form,
   onPress,
   disabled = false,
   selected = false,
-  photo = null,
   showPhoto = false,
-  statusColor,
-  progress,
-  height,
-  status
+  status,
 }) => {
-  const theme = useThemeStore((state) => state.theme);
-  const { navigate } = useNav()
-  const [statusIcon, setStatusIcon] = useState({ name: 'arrow-up-circle', color: 'grey' });
-  console.log(String(status).includes('rise'));
+  const { colors, radii, typography } = useTheme();
+  const { t } = useLanguage();
+  const { navigate } = useNav();
 
-  useEffect(() => {
-    if (String(status).includes('drop')) {
-      setStatusIcon({ name: 'arrow-down-circle', color: 'red' });
-    } else {
-      setStatusIcon({ name: 'arrow-up-circle', color: 'green' });
-    }
+  const direction: 'rise' | 'fall' | 'neutral' = useMemo(() => {
+    const text = String(status ?? '').toLowerCase();
+    if (text.includes('drop') || text.includes('fall')) return 'fall';
+    if (text.includes('rise')) return 'rise';
+    return 'neutral';
   }, [status]);
 
   const handlePress = () => {
-    navigate('PlayerInfo', { playerId: player.id })
-  }
+    if (player?.id) {
+      navigate('PlayerInfo', { playerId: player.id, playerName: name });
+    }
+  };
 
   const derivedStats = useMemo(() => {
-    if (!player) return { xg: 0, xga: 0, xgi: 0 };
-    const xg = Number(player.threat) / 200;
-    const xga = Number(player.creativity) / 200;
+    if (!player) return { xg: '0.00', xga: '0.00', xgi: '0.00' };
+    const xg = Number(player.threat || 0) / 200;
+    const xga = Number(player.creativity || 0) / 200;
     const xgi = xg + xga;
     return {
       xg: xg.toFixed(2),
@@ -73,105 +67,132 @@ export const PlayerRowStats: React.FC<PlayerRowStatsProps> = ({
     };
   }, [player]);
 
+  const ownership = player?.selected_by_percent ?? '0.0';
+
   return (
-    <TouchableOpacity onPress={onPress ?? handlePress} disabled={disabled}>
-      <ThemedView
-        style={[styles.container, styles.details, { justifyContent: 'center' }]}
+    <ScalePressable
+      onPress={onPress ?? handlePress}
+      disabled={disabled}
+      scaleTo={0.985}
+      haptic="selection"
+      style={styles.pressable}
+    >
+      <View
+        style={[
+          styles.rowCard,
+          {
+            backgroundColor: colors.surface,
+            borderColor: selected ? colors.primary : colors.border,
+            borderWidth: selected ? 1.5 : StyleSheet.hairlineWidth,
+            borderRadius: radii.md,
+          },
+        ]}
       >
-        {showPhoto && <PlayerImage width={50} height={50} image={player?.code} />}
-        <ThemedView
-          style={[selected && styles.selected, showPhoto && { flex: 1, marginHorizontal: 10 }]}
-        >
-          <View style={styles.details}>
-            <View>
-              <ThemedText style={styles.name}>{name}</ThemedText>
-              <ThemedText style={styles.team}>{`${team} (${position})`}</ThemedText>
-            </View>
-
-            <View style={styles.detailItem}>
-              <ThemedText style={styles.label}>£</ThemedText>
-              <ThemedText style={styles.value}>{(price / 10).toFixed(1)}m</ThemedText>
-            </View>
-
-            <View style={styles.detailItem}>
-              <ThemedText style={styles.label}>xG</ThemedText>
-              <ThemedText style={styles.value}>{derivedStats.xg}</ThemedText>
-            </View>
-
-            <View style={styles.detailItem}>
-              <ThemedText style={styles.label}>xGA</ThemedText>
-              <ThemedText style={styles.value}>{derivedStats.xga}</ThemedText>
-            </View>
-
-            {/* <View style={styles.detailItem}>
-              <ThemedText style={styles.label}>PTS</ThemedText>
-              <ThemedText style={styles.value}>{points}</ThemedText>
-            </View> */}
-
-            <View style={styles.detailItem}>
-              <ThemedText style={styles.label}>O.By</ThemedText>
-              <ThemedText style={styles.value}>{player.selected_by_percent}%</ThemedText>
-            </View>
-            {/*<View style={styles.detailItem}>
-              <ThemedText style={styles.label}>FORM</ThemedText>
-              <ThemedText style={styles.value}>{form}</ThemedText>
-            </View>*/}
-
-            <View style={styles.detailItem}>
-              <Ionicons name={statusIcon.name} size={20} color={statusIcon.color} />
-            </View>
+        {showPhoto && (
+          <View
+            style={[
+              styles.avatar,
+              {
+                backgroundColor: colors.surfaceSubtle,
+                borderRadius: radii.sm,
+              },
+            ]}
+          >
+            <PlayerImage width={40} height={46} image={player?.code} />
           </View>
-        </ThemedView>
-      </ThemedView>
+        )}
 
-    </TouchableOpacity>
+        <View style={styles.identity}>
+          <Text numberOfLines={1} style={[typography.bodySemibold, { color: colors.text }]}>
+            {name}
+          </Text>
+          <View style={styles.subMeta}>
+            <Text style={[typography.caption, { color: colors.textSecondary }]}>
+              {team}
+            </Text>
+            <PositionBadge position={position} compact />
+          </View>
+        </View>
+
+        <View style={styles.statsCluster}>
+          <View style={styles.statCol}>
+            <Text style={[styles.statHead, { color: colors.textMuted }]}>£</Text>
+            <Text style={[styles.statVal, TabularNums, { color: colors.text }]}>
+              {(price / 10).toFixed(1)}
+            </Text>
+          </View>
+
+          <View style={styles.statCol}>
+            <Text style={[styles.statHead, { color: colors.textMuted }]}>xG</Text>
+            <Text style={[styles.statVal, TabularNums, { color: colors.text }]}>
+              {derivedStats.xg}
+            </Text>
+          </View>
+
+          <View style={styles.statCol}>
+            <Text style={[styles.statHead, { color: colors.textMuted }]}>xGA</Text>
+            <Text style={[styles.statVal, TabularNums, { color: colors.text }]}>
+              {derivedStats.xga}
+            </Text>
+          </View>
+
+          <View style={styles.statCol}>
+            <Text style={[styles.statHead, { color: colors.textMuted }]}>
+              {t('ownership')}
+            </Text>
+            <Text style={[styles.statVal, TabularNums, { color: colors.textSecondary }]}>
+              {ownership}%
+            </Text>
+          </View>
+        </View>
+
+        <PriceDeltaBadge direction={direction} />
+      </View>
+    </ScalePressable>
   );
 };
 
 const styles = StyleSheet.create({
-  container: {
-    borderRadius: 12,
-    paddingVertical: 5,
-    marginVertical: 6,
-    // marginHorizontal: 16,
+  pressable: {
+    marginVertical: 4,
   },
-  selected: {
-    borderWidth: 2,
-    borderColor: '#3D619B',
-  },
-  header: {
+  rowCard: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 8,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    gap: 10,
   },
-  name: {
-    fontSize: 14,
-    fontWeight: 'bold',
+  avatar: {
+    paddingTop: 2,
+    overflow: 'hidden',
   },
-  team: {
-    fontSize: 12,
-    opacity: 0.8,
+  identity: {
+    flex: 1.25,
+    gap: 3,
+    minWidth: 84,
   },
-  details: {
+  subMeta: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
+    gap: 5,
   },
-  detailItem: {
-    // flex: 1,
+  statsCluster: {
+    flexDirection: 'row',
     alignItems: 'center',
+    gap: 10,
   },
-  label: {
+  statCol: {
+    alignItems: 'flex-end',
+    minWidth: 32,
+  },
+  statHead: {
+    fontSize: 10,
+    fontWeight: '600',
+    letterSpacing: 0.2,
+  },
+  statVal: {
     fontSize: 12,
-    opacity: 0.6,
-    marginBottom: 2,
+    fontWeight: '700',
   },
-  value: {
-    fontSize: 12,
-    fontWeight: '500',
-  },
-  overlay: {
-    borderWidth: 0.5,
-  }
 });

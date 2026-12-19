@@ -1,166 +1,252 @@
-import { useNavigation } from '@react-navigation/native';
+import { Ionicons } from '@expo/vector-icons';
 import React, { useMemo, useState } from 'react';
+import { FlatList, StyleSheet, Text, View } from 'react-native';
+import { TabularNums } from '@/constants/theme';
+import { useLanguage } from '@/src/context/LanguageContext';
+import { useTheme } from '@/src/context/ThemeContext';
+import PlayerImage from '../components/PlayerImage';
 import {
-  ActivityIndicator,
-  FlatList,
-  ScrollView,
-  StyleSheet,
-  TouchableOpacity,
-  View,
-} from 'react-native';
-// import { ThemedText, ThemedView } from '@/components/Themed';
-import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
+  FdrPill,
+  FplStatusBanner,
+  PositionBadge,
+  ScalePressable,
+  SegmentedControl,
+  SkeletonList,
+  type SegmentedOption,
+} from '../components/ui';
 import { useFPLStore } from '../stores/fplStore';
 import { useEnrichedPlayers } from '../utils/fplCalculations';
+import { resolveDefaultFixturesGameweek } from '../utils/fplHelpers';
 import useNav from '../utils/navigationHelper';
 
 const INITIAL_DISPLAY_COUNT = 10;
-const POSITIONS = ['All', 'GK', 'DEF', 'MID', 'FWD'];
+
+type PositionFilter = 'All' | 'GK' | 'DEF' | 'MID' | 'FWD';
 
 export const PredictedPointsScreen = () => {
-  const navigation = useNavigation();
-
-  const {navigate} = useNav()
-  const [selectedPosition, setSelectedPosition] = useState('All');
+  const { navigate } = useNav();
+  const { colors, radii, shadows, typography } = useTheme();
+  const { t, isRTL } = useLanguage();
+  const [selectedPosition, setSelectedPosition] = useState<PositionFilter>('All');
   const [showAll, setShowAll] = useState(false);
+
+  const positionOptions: SegmentedOption<PositionFilter>[] = useMemo(
+    () => [
+      { value: 'All', label: t('all') },
+      { value: 'GK', label: 'GK' },
+      { value: 'DEF', label: 'DEF' },
+      { value: 'MID', label: 'MID' },
+      { value: 'FWD', label: 'FWD' },
+    ],
+    [t]
+  );
 
   const {
     players,
     teams,
+    events,
     fixtures,
     currentGameweek,
+    nextGameweek,
     isLoading,
-    error
   } = useFPLStore();
 
-  const enrichedPlayers = useEnrichedPlayers(players, teams, fixtures, currentGameweek);
+  const targetGw = useMemo(
+    () =>
+      resolveDefaultFixturesGameweek(
+        events,
+        nextGameweek || currentGameweek || 1
+      ),
+    [events, nextGameweek, currentGameweek]
+  );
+
+  const enrichedPlayers = useEnrichedPlayers(
+    players,
+    teams,
+    fixtures,
+    targetGw
+  );
 
   const filteredPlayers = useMemo(() => {
-    let filtered = enrichedPlayers
-      .filter(player => player.minutes > 0) // Only show players who have played
-      .sort((a, b) => b.predicted_points - a.predicted_points);
+    let filtered = [...enrichedPlayers]
+      .filter((player: any) => player.minutes > 0)
+      .sort((a: any, b: any) => b.predicted_points - a.predicted_points);
 
     if (selectedPosition !== 'All') {
-      filtered = filtered.filter(player => player.position === selectedPosition);
+      filtered = filtered.filter((player: any) => player.position === selectedPosition);
     }
 
     return filtered;
   }, [enrichedPlayers, selectedPosition]);
 
-  const displayedPlayers = showAll 
-    ? filteredPlayers 
+  const displayedPlayers = showAll
+    ? filteredPlayers
     : filteredPlayers.slice(0, INITIAL_DISPLAY_COUNT);
 
-  const renderPositionTab = (position) => (
-    <TouchableOpacity
-      key={position}
-      style={[
-        styles.tab,
-        position === selectedPosition && styles.selectedTab
-      ]}
-      onPress={() => {
-        setSelectedPosition(position);
-        setShowAll(false);
-      }}
+  const handlePositionChange = (pos: PositionFilter) => {
+    setSelectedPosition(pos);
+    setShowAll(false);
+  };
+
+  const renderPlayerItem = ({ item }: { item: any }) => (
+    <ScalePressable
+      onPress={() =>
+        navigate('PlayerInfo', { playerId: item.id, playerName: item.web_name })
+      }
+      haptic="selection"
+      scaleTo={0.98}
+      style={styles.cardWrap}
     >
-      <ThemedText 
+      <View
         style={[
-          styles.tabText,
-          position === selectedPosition && styles.selectedTabText
+          styles.playerCard,
+          shadows.sm,
+          {
+            backgroundColor: colors.surface,
+            borderColor: colors.border,
+            borderRadius: radii.md,
+          },
         ]}
       >
-        {position}
-      </ThemedText>
-    </TouchableOpacity>
-  );
-
-  const renderPlayerItem = ({ item }) => (
-    <TouchableOpacity
-      onPress={() => navigate('PlayerInfo', { playerId: item.id })}
-    >
-      <ThemedView style={styles.playerCard}>
-        <View style={styles.playerHeader}>
-          <ThemedText style={styles.playerName}>
-            {item.web_name} ({item.team_short_name})
-          </ThemedText>
-          <ThemedText style={styles.position}>{item.position}</ThemedText>
+        <View
+          style={[
+            styles.avatarFrame,
+            {
+              backgroundColor: colors.surfaceSubtle,
+              borderColor: colors.hairline,
+              borderRadius: radii.sm,
+            },
+          ]}
+        >
+          <PlayerImage image={item.code} width={42} height={52} />
         </View>
 
-        <View style={styles.statsContainer}>
-          <View style={styles.statItem}>
-            <ThemedText style={styles.statLabel}>Predicted</ThemedText>
-            <ThemedText style={styles.statValue}>
-              {item.predicted_points.toFixed(1)}
-            </ThemedText>
+        <View style={styles.playerContent}>
+          <View style={styles.topRow}>
+            <View style={styles.nameRow}>
+              <Text
+                numberOfLines={1}
+                style={[typography.bodySemibold, { color: colors.text, flexShrink: 1 }]}
+              >
+                {item.web_name}
+              </Text>
+              <Text style={[typography.caption, { color: colors.textSecondary }]}>
+                {item.team_short_name}
+              </Text>
+            </View>
+            <PositionBadge position={item.position} compact />
           </View>
 
-          <View style={styles.statItem}>
-            <ThemedText style={styles.statLabel}>Form</ThemedText>
-            <ThemedText style={styles.statValue}>{item.form}</ThemedText>
-          </View>
+          <View style={[styles.metricsRow, { borderTopColor: colors.hairline }]}>
+            <View
+              style={[
+                styles.predictedPill,
+                {
+                  backgroundColor: colors.primarySoft,
+                  borderRadius: radii.sm,
+                },
+              ]}
+            >
+              <Text style={[typography.statLabel, { color: colors.primary }]}>
+                {t('xpts_short')}
+              </Text>
+              <Text style={[styles.metricValue, TabularNums, { color: colors.primary }]}>
+                {Number(item.predicted_points || 0).toFixed(1)}
+              </Text>
+            </View>
 
-          <View style={styles.statItem}>
-            <ThemedText style={styles.statLabel}>Fixture</ThemedText>
-            <ThemedText style={styles.statValue}>
-              {item.fixture_difficulty}/5
-            </ThemedText>
+            <View style={styles.metricCell}>
+              <Text style={[typography.statLabel, { color: colors.textMuted }]}>
+                {t('form')}
+              </Text>
+              <Text style={[styles.metricValue, TabularNums, { color: colors.text }]}>
+                {item.form}
+              </Text>
+            </View>
+
+            <View style={styles.metricCell}>
+              <Text style={[typography.statLabel, { color: colors.textMuted }]}>
+                {t('fdr')}
+              </Text>
+              <FdrPill difficulty={item.fixture_difficulty} size="sm" />
+            </View>
           </View>
         </View>
-      </ThemedView>
-    </TouchableOpacity>
+      </View>
+    </ScalePressable>
   );
 
-  if (isLoading) {
+  if (isLoading && !players.length) {
     return (
-      <ThemedView style={styles.loadingContainer}>
-        <ActivityIndicator size="large" />
-      </ThemedView>
-    );
-  }
-
-  if (error) {
-    return (
-      <ThemedView style={styles.container}>
-        <ThemedText style={styles.errorText}>{error}</ThemedText>
-      </ThemedView>
+      <View style={[styles.container, { backgroundColor: colors.background, paddingTop: 16 }]}>
+        <SkeletonList count={6} />
+      </View>
     );
   }
 
   return (
-    <ThemedView style={styles.container}>
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        style={styles.tabsContainer}
-      >
-        {POSITIONS.map(renderPositionTab)}
-      </ScrollView>
+    <View style={[styles.container, { backgroundColor: colors.background }]}>
+      <FplStatusBanner />
+      <View style={styles.filterPad}>
+        <SegmentedControl
+          options={positionOptions}
+          value={selectedPosition}
+          onChange={handlePositionChange}
+        />
+      </View>
 
       <FlatList
         data={displayedPlayers}
         renderItem={renderPlayerItem}
         keyExtractor={(item) => item.id.toString()}
         contentContainerStyle={styles.listContainer}
+        showsVerticalScrollIndicator={false}
         ListHeaderComponent={
-          <ThemedText style={styles.resultsCount}>
-            Showing {displayedPlayers.length} of {filteredPlayers.length} players
-          </ThemedText>
+          <Text
+            style={[
+              typography.caption,
+              TabularNums,
+              styles.resultsCount,
+              {
+                color: colors.textSecondary,
+                writingDirection: isRTL ? 'rtl' : 'ltr',
+              },
+            ]}
+          >
+            {t('showing_players_count', {
+              shown: displayedPlayers.length,
+              total: filteredPlayers.length,
+            })}
+          </Text>
         }
         ListFooterComponent={
           !showAll && filteredPlayers.length > INITIAL_DISPLAY_COUNT ? (
-            <TouchableOpacity
-              style={styles.seeMoreButton}
+            <ScalePressable
               onPress={() => setShowAll(true)}
+              haptic="selection"
+              scaleTo={0.97}
+              style={styles.seeMoreWrap}
             >
-              <ThemedText style={styles.seeMoreText}>
-                See More ({filteredPlayers.length - INITIAL_DISPLAY_COUNT} more)
-              </ThemedText>
-            </TouchableOpacity>
+              <View
+                style={[
+                  styles.seeMoreBtn,
+                  {
+                    backgroundColor: colors.surface,
+                    borderColor: colors.border,
+                    borderRadius: radii.pill,
+                  },
+                ]}
+              >
+                <Text style={[typography.captionMedium, TabularNums, { color: colors.primary }]}>
+                  {t('see_more', { count: filteredPlayers.length - INITIAL_DISPLAY_COUNT })}
+                </Text>
+                <Ionicons name="chevron-down" size={16} color={colors.primary} />
+              </View>
+            </ScalePressable>
           ) : null
         }
       />
-    </ThemedView>
+    </View>
   );
 };
 
@@ -168,92 +254,91 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
   },
-  loadingContainer: {
+  centered: {
     flex: 1,
     justifyContent: 'center',
     alignItems: 'center',
+    padding: 24,
+    gap: 10,
   },
-  tabsContainer: {
-    flexGrow: 0,
-    padding: 16,
-  },
-  tab: {
-    paddingHorizontal: 20,
-    paddingVertical: 10,
-    marginRight: 10,
-    borderRadius: 20,
-    backgroundColor: '#f0f0f0',
-  },
-  selectedTab: {
-    backgroundColor: '#007AFF',
-  },
-  tabText: {
-    fontSize: 16,
-    fontWeight: '600',
-  },
-  selectedTabText: {
-    color: '#FFFFFF',
+  filterPad: {
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    paddingBottom: 6,
   },
   listContainer: {
-    padding: 16,
-    paddingTop: 0,
+    paddingBottom: 32,
   },
   resultsCount: {
-    fontSize: 14,
-    marginBottom: 16,
-    opacity: 0.7,
+    paddingHorizontal: 18,
+    paddingTop: 6,
+    paddingBottom: 8,
+  },
+  cardWrap: {
+    marginHorizontal: 16,
+    marginVertical: 5,
   },
   playerCard: {
-    padding: 16,
-    marginBottom: 12,
-    borderRadius: 8,
-    elevation: 2,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 4,
-  },
-  playerHeader: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 12,
+    padding: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    gap: 12,
   },
-  playerName: {
-    fontSize: 18,
-    fontWeight: '600',
+  avatarFrame: {
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingTop: 3,
+    paddingHorizontal: 2,
+    overflow: 'hidden',
   },
-  position: {
+  playerContent: {
+    flex: 1,
+    gap: 8,
+  },
+  topRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  nameRow: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  metricsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingTop: 8,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  predictedPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
+  metricCell: {
+    alignItems: 'center',
+    gap: 2,
+  },
+  metricValue: {
     fontSize: 14,
-    opacity: 0.7,
+    fontWeight: '700',
   },
-  statsContainer: {
+  seeMoreWrap: {
+    alignItems: 'center',
+    paddingTop: 12,
+  },
+  seeMoreBtn: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
-  },
-  statItem: {
     alignItems: 'center',
-  },
-  statLabel: {
-    fontSize: 12,
-    opacity: 0.7,
-    marginBottom: 4,
-  },
-  statValue: {
-    fontSize: 16,
-    fontWeight: '600',
-  },
-  seeMoreButton: {
-    padding: 16,
-    alignItems: 'center',
-  },
-  seeMoreText: {
-    fontSize: 16,
-    fontWeight: '600',
-  },
-  errorText: {
-    fontSize: 16,
-    textAlign: 'center',
-    marginTop: 20,
+    gap: 6,
+    paddingHorizontal: 18,
+    paddingVertical: 10,
+    borderWidth: StyleSheet.hairlineWidth,
   },
 });

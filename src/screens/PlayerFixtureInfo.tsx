@@ -1,288 +1,444 @@
-import { ThemedText } from "@/components/themed-text";
-import { ThemedView } from "@/components/themed-view";
-import { RouteProp, useRoute } from "@react-navigation/native";
-import React, { useEffect, useMemo, useState } from "react";
+import { Ionicons } from '@expo/vector-icons';
+import { type RouteProp, useRoute } from '@react-navigation/native';
+import React, { useEffect, useMemo, useState } from 'react';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { TabularNums } from '@/constants/theme';
+import { useLanguage } from '@/src/context/LanguageContext';
+import { useTheme } from '@/src/context/ThemeContext';
+import { fetchPlayerDetails } from '../api/fpl';
+import PlayerImage from '../components/PlayerImage';
 import {
-    ActivityIndicator,
-    ScrollView,
-    StyleSheet,
-    Text,
-    TouchableOpacity,
-    View,
-} from "react-native";
-import PlayerImage from "../components/PlayerImage";
-import { useFPLStore } from "../stores/fplStore";
+  FdrPill,
+  ScalePressable,
+  SectionHeader,
+  SkeletonList,
+} from '../components/ui';
+import { useFPLStore } from '../stores/fplStore';
 
 type RouteParams = {
-    playerId: number;
-    fixtureId: number;
-    player: any;
+  playerId: number;
+  fixtureId: number;
+  player: any;
 };
 
 export const PlayerFixtureInfo = () => {
-    const route = useRoute<RouteProp<{ params: RouteParams }, "params">>();
-    const { playerId, fixtureId: initialFixtureId, player: playerInfo } = route.params;
+  const route = useRoute<RouteProp<{ params: RouteParams }, 'params'>>();
+  const { playerId, fixtureId: initialFixtureId, player: playerInfo } = route.params;
+  const { colors, radii, shadows, typography } = useTheme();
+  const { t, isRTL } = useLanguage();
 
-    const { teams, isLoading, fixtures, currentGameweek, players } = useFPLStore();
-    const [playerData, setPlayerData] = useState<any>(null);
-    const [fixtureIndex, setFixtureIndex] = useState(0);
-    const [isFetching, setIsFetching] = useState(true);
+  const { teams, isLoading, fixtures, currentGameweek } = useFPLStore();
+  const [playerData, setPlayerData] = useState<any>(null);
+  const [fixtureIndex, setFixtureIndex] = useState(0);
+  const [isFetching, setIsFetching] = useState(true);
 
-    // Fetch player stats from FPL API
-    useEffect(() => {
-        const fetchPlayerData = async () => {
-            try {
-                setIsFetching(true);
-                const res = await fetch(
-                    `https://fantasy.premierleague.com/api/element-summary/${playerId}/`
-                );
-                const data = await res.json();
-                setPlayerData(data);
-            } catch (error) {
-                console.error("Error fetching player fixture data:", error);
-            } finally {
-                setIsFetching(false);
-            }
+  useEffect(() => {
+    const fetchPlayerData = async () => {
+      try {
+        setIsFetching(true);
+        const data = await fetchPlayerDetails(playerId);
+        setPlayerData(data);
+      } catch (error) {
+        console.error('Error fetching player fixture data:', error);
+      } finally {
+        setIsFetching(false);
+      }
+    };
+    if (playerId) {
+      fetchPlayerData();
+    } else {
+      setIsFetching(false);
+    }
+  }, [playerId]);
+
+  const fixtureHistory = useMemo(() => playerData?.history || [], [playerData]);
+
+  useEffect(() => {
+    if (!fixtureHistory.length) return;
+    const index = fixtureHistory.findIndex(
+      (f: any) => f.round === initialFixtureId
+    );
+    if (index !== -1) setFixtureIndex(index);
+  }, [fixtureHistory, initialFixtureId]);
+
+  const nextFixtures = useMemo(() => {
+    if (!playerInfo) return [];
+    return (fixtures || [])
+      .filter(
+        (f: any) =>
+          (f.team_h === playerInfo.team || f.team_a === playerInfo.team) &&
+          f.event >= currentGameweek
+      )
+      .slice(0, 5)
+      .map((f: any) => {
+        const isHome = f.team_h === playerInfo.team;
+        const opponent = teams.find((tm) => tm.id === (isHome ? f.team_a : f.team_h));
+        return {
+          event: f.event,
+          opponent: opponent?.short_name || '',
+          isHome,
+          difficulty: isHome ? f.team_h_difficulty : f.team_a_difficulty,
         };
-        fetchPlayerData();
-    }, [playerId]);
+      });
+  }, [fixtures, playerInfo, teams, currentGameweek]);
 
-    // Extract all played fixtures for that player
-    const fixtureHistory = useMemo(() => playerData?.history || [], [playerData]);
+  const currentFixture = fixtureHistory[fixtureIndex];
 
-    // Determine current fixture index based on fixtureId
-    useEffect(() => {
-        if (!fixtureHistory.length) return;
-        // fixtureHistory.map((fi) => console.log(fi))
-        const index = fixtureHistory.findIndex(
-            (f: any) => f.round === initialFixtureId
-        );
-        if (index !== -1) setFixtureIndex(index);
-    }, [fixtureHistory, initialFixtureId]);
+  const handlePrev = () =>
+    setFixtureIndex((prev) => (prev > 0 ? prev - 1 : prev));
 
-    const nextFixtures = useMemo(() => {
-        if (!playerInfo) return [];
-        return fixtures
-            .filter((f: any) =>
-                (f.team_h === playerInfo.team || f.team_a === playerInfo.team) &&
-                f.event >= currentGameweek
-            )
-            .slice(0, 5)
-            .map((f: any) => {
-                const isHome = f.team_h === playerInfo.team;
-                const opponent = teams.find(t => t.id === (isHome ? f.team_a : f.team_h));
-                return {
-                    event: f.event,
-                    opponent: opponent?.short_name || '',
-                    isHome,
-                    difficulty: isHome ? f.team_h_difficulty : f.team_a_difficulty
-                };
-            });
-    }, [fixtures, playerInfo, teams, currentGameweek]);
-
-    const currentFixture = fixtureHistory[fixtureIndex];
-
-    const handlePrev = () =>
-        setFixtureIndex((prev) => (prev > 0 ? prev - 1 : prev));
-
-    const handleNext = () =>
-        setFixtureIndex((prev) =>
-            prev < fixtureHistory.length - 1 ? prev + 1 : prev
-        );
-
-    const team = useMemo(() => {
-        return teams.find((t) => t.id === currentFixture?.opponent_team);
-    }, [teams, currentFixture]);
-
-    const renderStatItem = (label: string, value: any) => (
-        <View style={styles.statItem} key={label}>
-            <Text style={styles.statLabel}>{label}</Text>
-            <Text style={styles.statValue}>{value ?? "—"}</Text>
-        </View>
+  const handleNext = () =>
+    setFixtureIndex((prev) =>
+      prev < fixtureHistory.length - 1 ? prev + 1 : prev
     );
 
-    if (isLoading || isFetching) {
-        return (
-            <ThemedView style={styles.loadingContainer}>
-                <ActivityIndicator size="large" />
-            </ThemedView>
-        );
-    }
+  const team = useMemo(() => {
+    return teams.find((tm) => tm.id === currentFixture?.opponent_team);
+  }, [teams, currentFixture]);
 
-    if (!currentFixture) {
-        return (
-            <ThemedView style={styles.container}>
-                <ThemedText style={styles.errorText}>
-                    No fixture data available.
-                </ThemedText>
-            </ThemedView>
-        );
-    }
+  const renderStatTile = (label: string, value: any, accent?: string) => (
+    <View
+      key={label}
+      style={[
+        styles.statTile,
+        {
+          backgroundColor: colors.surfaceSubtle,
+          borderColor: colors.hairline,
+          borderRadius: radii.md,
+        },
+      ]}
+    >
+      <Text style={[typography.statLabel, { color: colors.textMuted }]}>{label}</Text>
+      <Text
+        style={[
+          typography.statValue,
+          TabularNums,
+          { color: accent ?? colors.text },
+        ]}
+      >
+        {value ?? '—'}
+      </Text>
+    </View>
+  );
 
-     const renderFixture = (fixture: any, index: number) => (
-        <View key={index} style={styles.fixtureItem}>
-          <ThemedText style={styles.fixtureEvent}>GW{fixture.event}</ThemedText>
-          <ThemedText style={styles.fixtureOpponent}>
-            {fixture.isHome ? 'vs' : '@'} {fixture.opponent}
-          </ThemedText>
-          <View 
+  if (isLoading || isFetching) {
+    return (
+      <View style={[styles.container, { backgroundColor: colors.background, paddingTop: 16 }]}>
+        <SkeletonList count={4} />
+      </View>
+    );
+  }
+
+  if (!currentFixture) {
+    return (
+      <View style={[styles.centered, { backgroundColor: colors.background }]}>
+        <Ionicons name="calendar-outline" size={32} color={colors.textMuted} />
+        <Text style={[typography.bodyMedium, { color: colors.textSecondary }]}>
+          {t('no_fixture_data')}
+        </Text>
+      </View>
+    );
+  }
+
+  const canPrev = fixtureIndex > 0;
+  const canNext = fixtureIndex < fixtureHistory.length - 1;
+
+  return (
+    <ScrollView
+      style={[styles.container, { backgroundColor: colors.background }]}
+      contentContainerStyle={styles.scrollContent}
+      showsVerticalScrollIndicator={false}
+    >
+      <View
+        style={[
+          styles.stepperCard,
+          shadows.sm,
+          {
+            backgroundColor: colors.surface,
+            borderColor: colors.border,
+            borderRadius: radii.pill,
+          },
+        ]}
+      >
+        <ScalePressable
+          onPress={handlePrev}
+          disabled={!canPrev}
+          haptic="selection"
+          scaleTo={0.92}
+        >
+          <View
             style={[
-              styles.difficultyIndicator,
-              { backgroundColor: getDifficultyColor(fixture.difficulty) }
+              styles.stepBtn,
+              {
+                backgroundColor: colors.surfaceSubtle,
+                borderRadius: radii.pill,
+                opacity: canPrev ? 1 : 0.35,
+              },
             ]}
           >
-            <ThemedText style={styles.difficultyText}>{fixture.difficulty}</ThemedText>
+            <Ionicons
+              name={isRTL ? 'chevron-forward' : 'chevron-back'}
+              size={18}
+              color={colors.text}
+            />
+          </View>
+        </ScalePressable>
+
+        <Text style={[typography.subtitle, TabularNums, { color: colors.text }]}>
+          GW{currentFixture.round} {t('vs')} {team?.short_name || '—'}
+        </Text>
+
+        <ScalePressable
+          onPress={handleNext}
+          disabled={!canNext}
+          haptic="selection"
+          scaleTo={0.92}
+        >
+          <View
+            style={[
+              styles.stepBtn,
+              {
+                backgroundColor: colors.surfaceSubtle,
+                borderRadius: radii.pill,
+                opacity: canNext ? 1 : 0.35,
+              },
+            ]}
+          >
+            <Ionicons
+              name={isRTL ? 'chevron-back' : 'chevron-forward'}
+              size={18}
+              color={colors.text}
+            />
+          </View>
+        </ScalePressable>
+      </View>
+
+      <View
+        style={[
+          styles.heroCard,
+          shadows.sm,
+          {
+            backgroundColor: colors.surface,
+            borderColor: colors.border,
+            borderRadius: radii.lg,
+          },
+        ]}
+      >
+        <View
+          style={[
+            styles.avatarFrame,
+            {
+              backgroundColor: colors.surfaceSubtle,
+              borderColor: colors.hairline,
+              borderRadius: radii.md,
+            },
+          ]}
+        >
+          <PlayerImage image={playerInfo?.code} width={84} height={106} />
+        </View>
+
+        <View style={styles.playerDetails}>
+          <Text style={[typography.h2, { color: colors.text }]}>
+            {playerInfo?.web_name ?? 'Player'}
+          </Text>
+          <Text style={[typography.caption, { color: colors.textSecondary }]}>
+            {currentFixture.was_home ? t('vs') : t('at')} {team?.name || '—'}
+          </Text>
+
+          <View
+            style={[
+              styles.pointsBadge,
+              {
+                backgroundColor: colors.primarySoft,
+                borderRadius: radii.sm,
+              },
+            ]}
+          >
+            <Text style={[typography.statLabel, { color: colors.primary }]}>
+              {t('gw_pts')}
+            </Text>
+            <Text style={[typography.h2, TabularNums, { color: colors.primary }]}>
+              {currentFixture.total_points}
+            </Text>
           </View>
         </View>
-      );
+      </View>
 
-    return (
-        <ScrollView style={styles.container}>
-            {/* Header */}
-            <ThemedView style={styles.header}>
-                <TouchableOpacity onPress={handlePrev}>
-                    <ThemedText style={styles.arrow}>◀️</ThemedText>
-                </TouchableOpacity>
+      {currentFixture.minutes === 0 && (
+        <View
+          style={[
+            styles.benchCallout,
+            {
+              backgroundColor: colors.surfaceSubtle,
+              borderColor: colors.border,
+              borderRadius: radii.md,
+            },
+          ]}
+        >
+          <Ionicons name="information-circle-outline" size={18} color={colors.textSecondary} />
+          <Text
+            style={[
+              typography.caption,
+              {
+                color: colors.textSecondary,
+                writingDirection: isRTL ? 'rtl' : 'ltr',
+              },
+            ]}
+          >
+            {t('did_not_play')}
+          </Text>
+        </View>
+      )}
 
-                <ThemedText style={styles.headerText}>
-                    GW{currentFixture.round} vs {team?.short_name || "—"}
-                </ThemedText>
+      <View
+        style={[
+          styles.sectionCard,
+          shadows.sm,
+          {
+            backgroundColor: colors.surface,
+            borderColor: colors.border,
+            borderRadius: radii.lg,
+          },
+        ]}
+      >
+        <SectionHeader title={t('match_performance')} icon="stats-chart-outline" />
+        <View style={styles.statsGrid}>
+          {renderStatTile(t('minutes_played'), currentFixture.minutes)}
+          {renderStatTile(t('goals'), currentFixture.goals_scored)}
+          {renderStatTile(t('assists'), currentFixture.assists)}
+          {renderStatTile(t('clean_sheets'), currentFixture.clean_sheets)}
+          {renderStatTile(t('goals_conceded'), currentFixture.goals_conceded)}
+          {renderStatTile(t('bonus'), currentFixture.bonus)}
+          {renderStatTile(t('bps'), currentFixture.bps)}
+          {renderStatTile(t('points'), currentFixture.total_points, colors.primary)}
+        </View>
+      </View>
 
-                <TouchableOpacity onPress={handleNext}>
-                    <ThemedText style={styles.arrow}>▶️</ThemedText>
-                </TouchableOpacity>
-            </ThemedView>
-
-            {/* Player Info */}
-            <ThemedView style={styles.playerHeader}>
-                <PlayerImage image={playerInfo.code} {...styles.playerImage} />
-                <View style={styles.playerDetails}>
-                    <ThemedText style={styles.playerName}>
-                        {playerInfo?.web_name ?? "Player"}
-                    </ThemedText>
-                    <ThemedText style={styles.fixtureOpponent}>
-                        {currentFixture.was_home ? "Home vs" : "Away @"}{" "}
-                        {team?.name || "Unknown"}
-                    </ThemedText>
-                </View>
-            </ThemedView>
-
-            {/* Stats */}
-            <ThemedView style={styles.section}>
-                <ThemedText style={styles.sectionTitle}>Match Performance</ThemedText>
-                <View style={styles.statsGrid}>
-                    {renderStatItem("Minutes", currentFixture.minutes)}
-                    {renderStatItem("Goals", currentFixture.goals_scored)}
-                    {renderStatItem("Assists", currentFixture.assists)}
-                    {renderStatItem("Clean Sheets", currentFixture.clean_sheets)}
-                    {renderStatItem("Goals Conceded", currentFixture.goals_conceded)}
-                    {renderStatItem("Bonus", currentFixture.bonus)}
-                    {renderStatItem("BPS", currentFixture.bps)}
-                    {renderStatItem("Total Points", currentFixture.total_points)}
-                </View>
-            </ThemedView>
-
-            {/* Message for bench players */}
-            {currentFixture.minutes === 0 && (
-                <ThemedText style={styles.benchText}>
-                    Player did not play in this fixture.
-                </ThemedText>
-            )}
-
-            <ThemedView style={styles.section}>
-                <ThemedText style={styles.sectionTitle}>Next 5 Fixtures</ThemedText>
-                <View style={styles.fixturesList}>
-                    {nextFixtures.map(renderFixture)}
-                </View>
-            </ThemedView>
-
-        </ScrollView>
-    );
-};
-
-const getDifficultyColor = (difficulty: number): string => {
-  switch (difficulty) {
-    case 1: return '#00FF87'; // Very Easy
-    case 2: return '#7CBA00'; // Easy
-    case 3: return '#FFC000'; // Medium
-    case 4: return '#FF7F00'; // Hard
-    case 5: return '#FF3B30'; // Very Hard
-    default: return '#808080'; // Unknown
-  }
+      <View
+        style={[
+          styles.sectionCard,
+          shadows.sm,
+          {
+            backgroundColor: colors.surface,
+            borderColor: colors.border,
+            borderRadius: radii.lg,
+          },
+        ]}
+      >
+        <SectionHeader title={t('next_5_fixtures')} icon="calendar-outline" />
+        <View style={styles.fixturesList}>
+          {nextFixtures.map((fixture: any, index: number) => (
+            <View
+              key={index}
+              style={[
+                styles.fixtureItem,
+                index < nextFixtures.length - 1 && {
+                  borderBottomWidth: StyleSheet.hairlineWidth,
+                  borderBottomColor: colors.hairline,
+                },
+              ]}
+            >
+              <Text style={[typography.captionMedium, TabularNums, { color: colors.textSecondary, width: 52 }]}>
+                GW{fixture.event}
+              </Text>
+              <Text style={[typography.bodyMedium, { color: colors.text, flex: 1 }]}>
+                {fixture.isHome ? t('vs') : t('at')} {fixture.opponent}
+              </Text>
+              <FdrPill difficulty={fixture.difficulty} size="md" />
+            </View>
+          ))}
+        </View>
+      </View>
+    </ScrollView>
+  );
 };
 
 const styles = StyleSheet.create({
-    container: { flex: 1 },
-    loadingContainer: { flex: 1, justifyContent: "center", alignItems: "center" },
-    header: {
-        flexDirection: "row",
-        justifyContent: "space-between",
-        alignItems: "center",
-        padding: 16,
-    },
-    headerText: { fontSize: 18, fontWeight: "bold" },
-    arrow: { fontSize: 22, padding: 8 },
-    playerHeader: {
-        flexDirection: "row",
-        alignItems: "center",
-        paddingHorizontal: 16,
-        marginBottom: 10,
-    },
-    playerImage: { width: 110, height: 140, borderRadius: 8, marginRight: 16 },
-    playerDetails: { flex: 1 },
-    playerName: { fontSize: 22, fontWeight: "bold", marginBottom: 4 },
-    section: { padding: 16 },
-    sectionTitle: { fontSize: 18, fontWeight: "600", marginBottom: 10 },
-    statsGrid: {
-        flexDirection: "row",
-        flexWrap: "wrap",
-        justifyContent: "space-between",
-    },
-    statItem: {
-        width: "48%",
-        marginBottom: 10,
-        backgroundColor: "#f2f2f2",
-        borderRadius: 8,
-        padding: 10,
-    },
-    statLabel: { fontSize: 12, color: "#777" },
-    statValue: { fontSize: 16, fontWeight: "bold" },
-    errorText: { textAlign: "center", marginTop: 20, color: "red" },
-    benchText: {
-        textAlign: "center",
-        color: "#888",
-        marginBottom: 20,
-        fontStyle: "italic",
-    },
-    fixturesList: {
-        marginTop: 8,
-    },
-    fixtureItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 8,
-    borderBottomWidth: 1,
-    borderBottomColor: '#f0f0f0',
-  },
-  fixtureEvent: {
-    width: 50,
-    fontSize: 14,
-  },
-    // fixtureOpponent: { fontSize: 16, color: "#666" },
-  fixtureOpponent: {
+  container: {
     flex: 1,
-    fontSize: 14,
   },
-  difficultyIndicator: {
-    width: 24,
-    height: 24,
-    borderRadius: 12,
+  scrollContent: {
+    padding: 16,
+    paddingBottom: 32,
+    gap: 14,
+  },
+  centered: {
+    flex: 1,
     justifyContent: 'center',
     alignItems: 'center',
+    padding: 24,
+    gap: 10,
   },
-  difficultyText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#FFFFFF',
+  stepperCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    padding: 6,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  stepBtn: {
+    width: 34,
+    height: 34,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  heroCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+    gap: 14,
+  },
+  avatarFrame: {
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingTop: 5,
+    paddingHorizontal: 3,
+    overflow: 'hidden',
+  },
+  playerDetails: {
+    flex: 1,
+    gap: 4,
+  },
+  pointsBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    marginTop: 4,
+  },
+  benchCallout: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    padding: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  sectionCard: {
+    borderWidth: StyleSheet.hairlineWidth,
+    padding: 16,
+    gap: 12,
+  },
+  statsGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  statTile: {
+    width: '48%',
+    flexGrow: 1,
+    borderWidth: StyleSheet.hairlineWidth,
+    padding: 12,
+    gap: 4,
+  },
+  fixturesList: {
+    gap: 2,
+  },
+  fixtureItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 10,
   },
 });

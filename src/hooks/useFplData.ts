@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { useFPLStore } from '../stores/fplStore';
+import { useState } from 'react';
+import { FPL_API_BASE_URL } from '../api/fpl';
 
 const CACHE_EXPIRY = 5 * 60 * 1000; // 5 minutes
 const CACHE_KEY_PREFIX = '@sanfpl:cache:';
@@ -12,15 +12,14 @@ export const useFplData = (endpoint: string) => {
 
   const fetchData = async (force = false) => {
     const cacheKey = `${CACHE_KEY_PREFIX}${endpoint}`;
-    
+
     try {
-      // Check cache first
       if (!force) {
         const cached = await AsyncStorage.getItem(cacheKey);
         if (cached) {
           const { data, timestamp } = JSON.parse(cached);
           const age = Date.now() - timestamp;
-          
+
           if (age < CACHE_EXPIRY) {
             setLastUpdated(new Date(timestamp));
             return data;
@@ -31,24 +30,21 @@ export const useFplData = (endpoint: string) => {
       setIsLoading(true);
       setError(null);
 
-      // Fetch fresh data
-      const response = await fetch(`https://fantasy.premierleague.com/api${endpoint}`);
+      const response = await fetch(`${FPL_API_BASE_URL}${endpoint}`);
       if (!response.ok) {
         throw new Error('Failed to fetch data');
       }
 
       const data = await response.json();
-      
-      // Update cache
+
       const cacheData = {
         data,
         timestamp: Date.now(),
       };
       await AsyncStorage.setItem(cacheKey, JSON.stringify(cacheData));
-      
+
       setLastUpdated(new Date());
       return data;
-
     } catch (err) {
       setError(err instanceof Error ? err.message : 'An error occurred');
       return null;

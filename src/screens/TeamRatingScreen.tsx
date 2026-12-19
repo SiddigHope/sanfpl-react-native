@@ -1,675 +1,1090 @@
-import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
 import { Ionicons } from '@expo/vector-icons';
-import { useNavigation } from '@react-navigation/native';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  ActivityIndicator,
-  Alert,
-  Modal,
+  FlatList,
+  LayoutAnimation,
+  Platform,
+  Pressable,
+  ScrollView,
   StyleSheet,
   Text,
-  TouchableOpacity,
-  View
+  TextInput,
+  UIManager,
+  View,
 } from 'react-native';
+import { TabularNums } from '@/constants/theme';
+import { useLanguage } from '@/src/context/LanguageContext';
+import { useTheme } from '@/src/context/ThemeContext';
+import type { IoniconsName } from '@/src/navigation/types';
 import EnterTeamIdTextInput from '../components/EnterTeamIdTextInput';
-import { PlayerCard } from '../components/PlayerCard';
+import PlayerImage from '../components/PlayerImage';
+import { TeamPitch, type TeamPitchPlayer } from '../components/TeamPitch';
+import {
+  BottomSheetModal,
+  FdrPill,
+  FplStatusBanner,
+  PositionBadge,
+  ScalePressable,
+  SkeletonList,
+} from '../components/ui';
 import { useFPLStore } from '../stores/fplStore';
-import { calculateTeamRating, optimizeTeam, useEnrichedPlayers } from '../utils/fplCalculations';
+import {
+  calculateTeamRating,
+  type EnrichedPlayer,
+} from '../utils/fplCalculations';
+import {
+  calculateAvailableFreeTransfers,
+  resolveDefaultFixturesGameweek,
+} from '../utils/fplHelpers';
 import useNav from '../utils/navigationHelper';
+import {
+  applyTransferToSquad,
+  buildInitialManagedSquad,
+  canSwapPlayers,
+  getEligibleReplacements,
+  optimizeManagedSquad,
+  setSquadCaptain,
+  setSquadViceCaptain,
+  snapshotManagedState,
+  swapStarterAndBench,
+  undoManagedSquad,
+  type ManagedSquadState,
+  type OptimizeManagedSquadResult,
+  type ReplacementCandidate,
+  type SquadPlayerNode,
+} from '../utils/squadManager';
+import {
+  buildXPContext,
+  calculateCaptaincyScore,
+  calculatePlayerXP,
+  type FPLFixtureRaw,
+  type FPLPlayerRaw,
+  type FPLTeamRaw,
+} from '../utils/xpEngine';
+
+if (
+  Platform.OS === 'android' &&
+  UIManager.setLayoutAnimationEnabledExperimental
+) {
+  UIManager.setLayoutAnimationEnabledExperimental(true);
+}
 
 export const TeamRatingScreen = () => {
-  const navigation = useNavigation();
-  const {navigate} = useNav()
+  const { navigate } = useNav();
+  const { colors, radii, shadows, typography } = useTheme();
+  const { t, isRTL } = useLanguage();
 
   const {
     players,
     teams,
+    events,
     fixtures,
     currentGameweek,
+    nextGameweek,
     teamId,
-    userTeam: userSquad,
+    userTeam,
+    managerHistory,
+    managerTransfers,
     isLoading,
-    error,
     bank,
-    fetchUserTeam
+    freeTransfers,
+    fetchGlobalData,
+    fetchUserTeam,
   } = useFPLStore();
 
-  const [selectedPlayer, setSelectedPlayer] = useState(null);
-  const [showModal, setShowModal] = useState(false);
-  const [showTransferModal, setShowTransferModal] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [futureGameweek, setFutureGameweek] = useState(1);
-  const [currentTeam, setCurrentTeam] = useState(null);
-  const [userTeam, setUserTeam] = useState(userSquad || {});
-  const [isOptimizing, setIsOptimizing] = useState(false);
-  const [inBank, setInBank] = useState(0)
+  const baseTargetGw = useMemo(
+    () =>
+      resolveDefaultFixturesGameweek(
+        events,
+        nextGameweek || currentGameweek || 1
+      ),
+    [events, nextGameweek, currentGameweek]
+  );
+
+  const [gwOffset, setGwOffset] = useState(0);
+  const simulatedGw = Math.min(38, Math.max(1, baseTargetGw + gwOffset));
+
+  const [managedSquad, setManagedSquad] = useState<ManagedSquadState | null>(null);
+  const [selectedNode, setSelectedNode] = useState<SquadPlayerNode | null>(null);
+  const [swapSource, setSwapSource] = useState<SquadPlayerNode | null>(null);
+  const [swapError, setSwapError] = useState<string | null>(null);
+  const [actionSheetVisible, setActionSheetVisible] = useState(false);
+  const [pickerVisible, setPickerVisible] = useState(false);
+  const [pickerQuery, setPickerQuery] = useState('');
+  const [optSummary, setOptSummary] =
+    useState<Omit<OptimizeManagedSquadResult, 'nextState'> | null>(null);
 
   useEffect(() => {
-    if (teamId) {
+    if (!players.length) {
+      fetchGlobalData();
+    }
+  }, [players.length, fetchGlobalData]);
+
+  useEffect(() => {
+    if (teamId && currentGameweek) {
       fetchUserTeam(currentGameweek);
-      setInBank(bank)
     }
   }, [teamId, currentGameweek, fetchUserTeam]);
 
-  const enrichedPlayers = useEnrichedPlayers(players, teams, fixtures, currentGameweek + futureGameweek);
+  const initialSquad = useMemo(() => {
+    if (!userTeam?.picks?.length || !players.length || !teams.length) return null;
 
-  const teamPlayers = useMemo(() => {
-    if (!userTeam?.picks) return [];
+    const resolvedFreeTransfers = managerHistory
+      ? calculateAvailableFreeTransfers(managerHistory)
+      : freeTransfers || 1;
 
-    return userTeam.picks.map(pick => {
-      const player = enrichedPlayers.find(p => p.id === pick.element);
-
-      // Find the fixture where this player's team is involved
-      const fixture = fixtures.find(f =>
-        f.event === currentGameweek + futureGameweek &&
-        (f.team_h === player?.team || f.team_a === player?.team)
-      );
-
-      // Determine opponent team ID
-      const opponentTeamId =
-        fixture?.team_h === player?.team ? fixture?.team_a : fixture?.team_h;
-
-      // Get opponent team short name
-      const opponentTeam = teams.find(t => t.id === opponentTeamId);
-      const opponentShortName = opponentTeam?.short_name || '—';
-
-      return {
-        ...player,
-        is_captain: pick.is_captain,
-        is_vice_captain: pick.is_vice_captain,
-        multiplier: pick.multiplier,
-        opponent_short_name: opponentShortName, // 👈 added field
-      };
+    return buildInitialManagedSquad({
+      picks: userTeam.picks,
+      players: players as FPLPlayerRaw[],
+      teams: teams as FPLTeamRaw[],
+      fixtures: (fixtures || []) as FPLFixtureRaw[],
+      targetGw: simulatedGw,
+      bank: Number(userTeam?.entry_history?.bank ?? bank ?? 0),
+      freeTransfers: resolvedFreeTransfers,
+      managerTransfers,
     });
-  }, [userTeam, enrichedPlayers, fixtures, teams, currentGameweek, futureGameweek]);
+  }, [
+    userTeam,
+    players,
+    teams,
+    fixtures,
+    simulatedGw,
+    bank,
+    managerHistory,
+    managerTransfers,
+    freeTransfers,
+  ]);
 
   useEffect(() => {
-    if (teamPlayers.length > 0) {
-      setCurrentTeam({
-        starting: teamPlayers.slice(0, 11),
-        bench: teamPlayers.slice(11),
-      });
+    if (initialSquad) {
+      setManagedSquad(initialSquad);
+      setSwapSource(null);
+      setSwapError(null);
+      setOptSummary(null);
     }
-  }, [teamPlayers]);
+  }, [initialSquad]);
 
-  const { starting, bench } = currentTeam || { starting: [], bench: [] };
-
-  const teamRating = useMemo(() => {
-    return calculateTeamRating(starting);
-  }, [starting]);
-
-  const totalPredictedPoints = useMemo(() => {
-    return starting.reduce((sum, player) => {
-      const points = player.predicted_points;
-      return sum + (player.is_captain ? points * 2 : points);
-    }, 0);
-  }, [starting]);
-
-  const handleOptimize = async () => {
-    setIsOptimizing(true);
-    const { starting: optimizedStarting, bench: optimizedBench, captain, viceCaptain } = optimizeTeam([
-      ...starting,
-      ...bench
-    ]);
-
-    setCurrentTeam({
-      starting: optimizedStarting,
-      bench: optimizedBench
+  const { teamRating, totalPredictedPoints, xpById } = useMemo(() => {
+    if (!managedSquad || !teams.length) {
+      return { teamRating: 0, totalPredictedPoints: 0, xpById: new Map<number, number>() };
+    }
+    const context = buildXPContext(
+      teams as FPLTeamRaw[],
+      (fixtures || []) as FPLFixtureRaw[],
+      simulatedGw
+    );
+    const map = new Map<number, number>();
+    const enrichedStarting: EnrichedPlayer[] = managedSquad.starting.map((p) => {
+      const res = calculatePlayerXP(p, simulatedGw, context);
+      const pts = Math.round(res.xp * 10) / 10;
+      map.set(p.id, pts);
+      return {
+        ...p,
+        predicted_points: pts,
+        captain_score: calculateCaptaincyScore(res),
+      } as unknown as EnrichedPlayer;
     });
 
-    setIsOptimizing(false);
-    Alert.alert('Team Optimized',
-      `New Captain: ${captain.web_name}\n` +
-      `Vice Captain: ${viceCaptain.web_name}\n` +
-      `Predicted Points: ${totalPredictedPoints.toFixed(1)}`
+    for (const p of managedSquad.bench) {
+      const res = calculatePlayerXP(p, simulatedGw, context);
+      map.set(p.id, Math.round(res.xp * 10) / 10);
+    }
+
+    const total = enrichedStarting.reduce((sum, p) => {
+      const pts = p.predicted_points || 0;
+      return sum + (p.is_captain ? pts * 2 : pts);
+    }, 0);
+
+    return {
+      teamRating: calculateTeamRating(enrichedStarting),
+      totalPredictedPoints: Math.round(total * 10) / 10,
+      xpById: map,
+    };
+  }, [managedSquad, teams, fixtures, simulatedGw]);
+
+  const animateLayout = () => {
+    if (Platform.OS !== 'web') {
+      LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+    }
+  };
+
+  const handlePlayerPress = (pitchPlayer: TeamPitchPlayer) => {
+    if (!managedSquad) return;
+    const node = [...managedSquad.starting, ...managedSquad.bench].find(
+      (p) => p.id === pitchPlayer.id
     );
+    if (!node) return;
+
+    if (swapSource) {
+      if (swapSource.id === node.id) {
+        setSwapSource(null);
+        setSwapError(null);
+        return;
+      }
+
+      if (swapSource.isBenched === node.isBenched) {
+        setSwapSource(node);
+        setSwapError(null);
+        return;
+      }
+
+      const starter = swapSource.isBenched ? node : swapSource;
+      const benchPlayer = swapSource.isBenched ? swapSource : node;
+      const check = canSwapPlayers(
+        managedSquad.starting,
+        managedSquad.bench,
+        starter.id,
+        benchPlayer.id
+      );
+
+      if (!check.valid) {
+        setSwapError(
+          check.reason === 'gk_only_gk'
+            ? t('gk_swap_error')
+            : t('invalid_formation_msg')
+        );
+        return;
+      }
+
+      animateLayout();
+      const snapshot = snapshotManagedState(managedSquad);
+      const swapped = swapStarterAndBench(
+        managedSquad.starting,
+        managedSquad.bench,
+        starter.id,
+        benchPlayer.id
+      );
+      setManagedSquad({
+        ...managedSquad,
+        starting: swapped.starting,
+        bench: swapped.bench,
+        history: [...managedSquad.history, snapshot],
+      });
+      setSwapSource(null);
+      setSwapError(null);
+      return;
+    }
+
+    setSelectedNode(node);
+    setActionSheetVisible(true);
+  };
+
+  const handleOptimize = () => {
+    if (!managedSquad || !teams.length) return;
+    animateLayout();
+    const res = optimizeManagedSquad({
+      state: managedSquad,
+      teams: teams as FPLTeamRaw[],
+      fixtures: (fixtures || []) as FPLFixtureRaw[],
+      targetGw: simulatedGw,
+    });
+    setManagedSquad(res.nextState);
+    setSwapSource(null);
+    setSwapError(null);
+    setOptSummary({
+      formation: res.formation,
+      beforeXP: res.beforeXP,
+      afterXP: res.afterXP,
+      xpGain: res.xpGain,
+      captainName: res.captainName,
+      viceCaptainName: res.viceCaptainName,
+    });
+  };
+
+  const handleUndo = () => {
+    if (!managedSquad || managedSquad.history.length === 0) return;
+    animateLayout();
+    setManagedSquad(undoManagedSquad(managedSquad));
+    setSwapSource(null);
+    setSwapError(null);
+    setOptSummary(null);
   };
 
   const handleReset = () => {
-    setCurrentTeam({
-      starting: teamPlayers.slice(0, 11),
-      bench: teamPlayers.slice(11),
+    if (!initialSquad) return;
+    animateLayout();
+    setManagedSquad(initialSquad);
+    setSwapSource(null);
+    setSwapError(null);
+    setOptSummary(null);
+  };
+
+  const replacementList = useMemo(() => {
+    if (!pickerVisible || !managedSquad || !selectedNode) return [];
+    const allSquad = [...managedSquad.starting, ...managedSquad.bench];
+    const eligible = getEligibleReplacements({
+      allPlayers: players as FPLPlayerRaw[],
+      squadPlayers: allSquad,
+      outPlayer: selectedNode,
+      bank: managedSquad.bank,
+      teams: teams as FPLTeamRaw[],
+      fixtures: (fixtures || []) as FPLFixtureRaw[],
+      targetGw: simulatedGw,
     });
+    const q = pickerQuery.trim().toLowerCase();
+    if (!q) return eligible.slice(0, 40);
+    return eligible
+      .filter(
+        (p) =>
+          p.web_name.toLowerCase().includes(q) ||
+          p.team_short_name.toLowerCase().includes(q)
+      )
+      .slice(0, 40);
+  }, [
+    pickerVisible,
+    managedSquad,
+    selectedNode,
+    players,
+    teams,
+    fixtures,
+    simulatedGw,
+    pickerQuery,
+  ]);
+
+  const handleSelectReplacement = (candidate: ReplacementCandidate) => {
+    if (!managedSquad || !selectedNode) return;
+    animateLayout();
+    setManagedSquad(applyTransferToSquad(managedSquad, selectedNode.id, candidate));
+    setPickerVisible(false);
+    setSelectedNode(null);
   };
 
-  const handleSave = () => {
-    // TODO: Implement save to store
-    Alert.alert('Success', 'Team saved successfully');
-  };
-
-  const makeSubstitution = (startingPlayerId, benchPlayerId) => {
-    setCurrentTeam(prevTeam => {
-      const starting = [...prevTeam.starting];
-      const bench = [...prevTeam.bench];
-
-      // Find indexes
-      const startingIndex = starting.findIndex(p => p.id === startingPlayerId);
-      const benchIndex = bench.findIndex(p => p.id === benchPlayerId);
-
-      if (startingIndex === -1 || benchIndex === -1) return prevTeam; // safety
-
-      // Swap players
-      const temp = starting[startingIndex];
-      starting[startingIndex] = bench[benchIndex];
-      bench[benchIndex] = temp;
-
-      return { starting, bench };
-    });
-
-    setSelectedPlayer(null)
-  };
-
-  const handlePlayerPress = (player) => {
-    if (selectedPlayer?.action === 'substitute' && player.multiplier !== selectedPlayer?.multiplier) {
-      const startingPlayer = player.multiplier > 0 ? player : selectedPlayer
-      const benchedPlayer = player.multiplier === 0 ? player : selectedPlayer
-      makeSubstitution(startingPlayer.id, benchedPlayer.id)
-      return
+  const pitchGroups = useMemo(() => {
+    if (!managedSquad) {
+      return {
+        goalkeepers: [],
+        defenders: [],
+        midfielders: [],
+        forwards: [],
+        bench: [],
+      };
     }
-    setSelectedPlayer(player);
-    setShowModal(true);
-  };
 
-  const handleSubstitute = (player) => {
-    setShowModal(false);
-    Alert.alert(
-      'Select Player to Substitute',
-      'Tap the player you want to swap with',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'OK',
-          onPress: () => {
-            // Enable selection mode for substitution
-            const tempPlayer = { ...player, action: 'substitute' }
-            setSelectedPlayer(tempPlayer);
-          }
-        }
-      ]
-    );
-  };
-
-  const handleTransfer = (player) => {
-    const tempPlayer = { ...player, action: 'transfer' }
-    setShowModal(false);
-    // setShowTransferModal(true);
-    setSelectedPlayer(tempPlayer);
-    navigate('TransferPlayerSelection', { selectedPlayer: tempPlayer, currentTeam, inBank, makeTransfer })
-  };
-
-  const makeTransfer = (inPlayer: any) => {
-    const outPlayer = selectedPlayer
-    const combinedPlayer = { ...selectedPlayer, ...inPlayer }
-    // Example: FPL API gives prices multiplied by 10
-    const outPrice = outPlayer?.now_cost / 10; // e.g. 75 => £7.5m
-    const inPrice = inPlayer.now_cost / 10;
-    const currentBank = inBank / 10;
-
-    const availableFunds = currentBank + outPrice;
-
-    // ✅ Update the bank
-    const newBank = availableFunds - inPrice;
-
-    // ✅ Replace the player in the team
-
-    const updatedPicks = userTeam.picks.map(pick =>
-      pick.element === outPlayer?.id
-        ? { ...pick, element: inPlayer.id }
-        : pick
-    );
-
-    // ✅ Update the user team in your store
-    setUserTeam({
-      ...userTeam,
-      picks: updatedPicks,
-    });
-    setInBank(newBank * 10) // convert back to FPL API scale
-  }
-
-  const handleSetCaptain = (player) => {
-    const updatedTeam = {
-      starting: starting.map(p => ({
+    const withPoints = (list: SquadPlayerNode[]): TeamPitchPlayer[] =>
+      list.map((p) => ({
         ...p,
-        is_captain: p.id === player.id,
-        is_vice_captain: p.is_vice_captain && p.id !== player.id
-      })),
-      bench: bench.map(p => ({
-        ...p,
-        is_captain: p.id === player.id,
-        is_vice_captain: p.is_vice_captain && p.id !== player.id
-      }))
+        event_points: xpById.get(p.id) ?? 0,
+      }));
+
+    return {
+      goalkeepers: withPoints(managedSquad.starting.filter((p) => p.element_type === 1)),
+      defenders: withPoints(managedSquad.starting.filter((p) => p.element_type === 2)),
+      midfielders: withPoints(managedSquad.starting.filter((p) => p.element_type === 3)),
+      forwards: withPoints(managedSquad.starting.filter((p) => p.element_type === 4)),
+      bench: withPoints(managedSquad.bench),
     };
-    setCurrentTeam(updatedTeam);
-    setShowModal(false);
-  };
-
-  const handleSetViceCaptain = (player) => {
-    const updatedTeam = {
-      starting: starting.map(p => ({
-        ...p,
-        is_vice_captain: p.id === player.id,
-        is_captain: p.is_captain && p.id !== player.id
-      })),
-      bench: bench.map(p => ({
-        ...p,
-        is_vice_captain: p.id === player.id,
-        is_captain: p.is_captain && p.id !== player.id
-      }))
-    };
-    setCurrentTeam(updatedTeam);
-    setShowModal(false);
-  };
-
-  const renderPlayer = (player, index) => (
-    <PlayerCard
-      key={player.id}
-      player={player}
-      points={player.predicted_points}
-      shirt={true}
-      type={""}
-      opta_code={player.opta_code}
-      name={player.web_name}
-      team={player.team_short_name}
-      position={player.position}
-      price={player.now_cost}
-      form={player.form}
-      opponent_short_name={player.opponent_short_name}
-      onPress={() => handlePlayerPress(player)}
-      selected={selectedPlayer?.id === player.id}
-      isCaptain={player.is_captain}
-      isViceCaptain={player.is_vice_captain}
-    />
-  );
-
-  const renderPlayerModal = () => (
-    <Modal
-      visible={showModal}
-      transparent
-      animationType="slide"
-      onRequestClose={() => setShowModal(false)}
-    >
-      <View style={styles.modalContainer}>
-        <View style={styles.modalContent}>
-          <TouchableOpacity
-            style={styles.modalOption}
-            onPress={() => {
-              setShowModal(false);
-              navigate('PlayerInfo', { playerId: selectedPlayer?.id });
-            }}
-          >
-            <ThemedText style={styles.modalOptionText}>Player Info</ThemedText>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={styles.modalOption}
-            onPress={() => handleSubstitute(selectedPlayer)}
-          >
-            <ThemedText style={styles.modalOptionText}>Substitute</ThemedText>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={styles.modalOption}
-            onPress={() => handleTransfer(selectedPlayer)}
-          >
-            <ThemedText style={styles.modalOptionText}>Transfer</ThemedText>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={styles.modalOption}
-            onPress={() => handleSetCaptain(selectedPlayer)}
-          >
-            <ThemedText style={styles.modalOptionText}>Set Captain</ThemedText>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={styles.modalOption}
-            onPress={() => handleSetViceCaptain(selectedPlayer)}
-          >
-            <ThemedText style={styles.modalOptionText}>Set Vice Captain</ThemedText>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={[styles.modalOption, styles.modalOptionCancel]}
-            onPress={() => setShowModal(false)}
-          >
-            <ThemedText style={styles.modalOptionText}>Cancel</ThemedText>
-          </TouchableOpacity>
-        </View>
-      </View>
-    </Modal>
-  );
-
-  if (isLoading) {
-    return (
-      <ThemedView style={styles.loadingContainer}>
-        <ActivityIndicator size="large" />
-      </ThemedView>
-    );
-  }
-
-  if (error) {
-    return (
-      <ThemedView style={styles.container}>
-        <ThemedText style={styles.errorText}>{error}</ThemedText>
-      </ThemedView>
-    );
-  }
+  }, [managedSquad, xpById]);
 
   if (!teamId) {
+    return <EnterTeamIdTextInput />;
+  }
+
+  if (isLoading && !managedSquad) {
     return (
-      <EnterTeamIdTextInput />
+      <View style={[styles.container, { backgroundColor: colors.background, paddingTop: 16 }]}>
+        <SkeletonList count={5} />
+      </View>
     );
   }
 
+  const canUndo = Boolean(managedSquad && managedSquad.history.length > 0);
+
+  const sheetActions: {
+    label: string;
+    icon: IoniconsName;
+    tint?: string;
+    onPress: () => void;
+    visible: boolean;
+  }[] = [
+    {
+      label: selectedNode?.isBenched ? t('sub_on') : t('swap_with_bench'),
+      icon: 'swap-vertical-outline',
+      tint: colors.primary,
+      onPress: () => {
+        if (!selectedNode) return;
+        setActionSheetVisible(false);
+        setSwapSource(selectedNode);
+        setSwapError(null);
+      },
+      visible: true,
+    },
+    {
+      label: t('make_captain'),
+      icon: 'star-outline',
+      tint: colors.captain,
+      onPress: () => {
+        if (!managedSquad || !selectedNode || selectedNode.isBenched) return;
+        animateLayout();
+        const snapshot = snapshotManagedState(managedSquad);
+        setManagedSquad({
+          ...managedSquad,
+          starting: setSquadCaptain(managedSquad.starting, selectedNode.id),
+          history: [...managedSquad.history, snapshot],
+        });
+        setActionSheetVisible(false);
+      },
+      visible: Boolean(selectedNode && !selectedNode.isBenched && !selectedNode.is_captain),
+    },
+    {
+      label: t('make_vice_captain'),
+      icon: 'ribbon-outline',
+      onPress: () => {
+        if (!managedSquad || !selectedNode || selectedNode.isBenched) return;
+        animateLayout();
+        const snapshot = snapshotManagedState(managedSquad);
+        setManagedSquad({
+          ...managedSquad,
+          starting: setSquadViceCaptain(managedSquad.starting, selectedNode.id),
+          history: [...managedSquad.history, snapshot],
+        });
+        setActionSheetVisible(false);
+      },
+      visible: Boolean(
+        selectedNode && !selectedNode.isBenched && !selectedNode.is_vice_captain
+      ),
+    },
+    {
+      label: t('transfer_out'),
+      icon: 'swap-horizontal-outline',
+      tint: colors.transferOut,
+      onPress: () => {
+        setActionSheetVisible(false);
+        setPickerQuery('');
+        setPickerVisible(true);
+      },
+      visible: true,
+    },
+    {
+      label: t('view_player_info'),
+      icon: 'person-outline',
+      onPress: () => {
+        setActionSheetVisible(false);
+        if (selectedNode) {
+          navigate('PlayerInfo', {
+            playerId: selectedNode.id,
+            playerName: selectedNode.web_name,
+          });
+        }
+      },
+      visible: true,
+    },
+  ];
+
   return (
-    <ThemedView style={styles.container}>
-      <View style={styles.header}>
-        <View style={styles.ratingContainer}>
-          <ThemedText style={styles.ratingLabel}>Team Rating</ThemedText>
-          <ThemedText style={styles.ratingValue}>{teamRating}%</ThemedText>
-        </View>
+    <ScrollView
+      style={[styles.container, { backgroundColor: colors.background }]}
+      contentContainerStyle={styles.scrollContent}
+      showsVerticalScrollIndicator={false}
+    >
+      <FplStatusBanner />
 
-        <View style={styles.gameweekSelector}>
-          <TouchableOpacity
-            onPress={() => setFutureGameweek(Math.max(0, futureGameweek - 1))}
-          >
-            <Ionicons name="chevron-back" size={24} color="#007AFF" />
-          </TouchableOpacity>
-          <ThemedText style={styles.gameweekText}>
-            GW{currentGameweek + futureGameweek}
-          </ThemedText>
-          <TouchableOpacity
-            onPress={() => setFutureGameweek(futureGameweek + 1)}
-          >
-            <Ionicons name="chevron-forward" size={24} color="#007AFF" />
-          </TouchableOpacity>
-        </View>
-
-        <View style={styles.pointsContainer}>
-          <ThemedText style={styles.pointsLabel}>Predicted</ThemedText>
-          <ThemedText style={styles.pointsValue}>
-            {totalPredictedPoints.toFixed(1)}
-          </ThemedText>
-        </View>
-      </View>
-
-      <View style={styles.buttonContainer}>
-        <TouchableOpacity
-          style={[styles.button, styles.resetButton]}
-          onPress={handleReset}
+      <View style={styles.topPadding}>
+        <View
+          style={[
+            styles.headerCard,
+            shadows.sm,
+            {
+              backgroundColor: colors.surface,
+              borderColor: colors.border,
+              borderRadius: radii.lg,
+            },
+          ]}
         >
-          <ThemedText style={styles.buttonText}>Reset</ThemedText>
-        </TouchableOpacity>
+          <View style={styles.kpiRow}>
+            <View style={styles.kpiCell}>
+              <Text style={[typography.statLabel, { color: colors.textMuted }]}>
+                {t('rating')}
+              </Text>
+              <Text style={[typography.statValue, TabularNums, { color: colors.text }]}>
+                {teamRating}%
+              </Text>
+            </View>
 
-        <TouchableOpacity
-          style={[styles.button, styles.optimizeButton]}
-          onPress={handleOptimize}
-          disabled={isOptimizing}
-        >
-          {isOptimizing ? (
-            <ActivityIndicator color="#FFFFFF" />
-          ) : (
-            <ThemedText style={styles.buttonText}>Optimize</ThemedText>
-          )}
-        </TouchableOpacity>
+            <View style={[styles.kpiDivider, { backgroundColor: colors.hairline }]} />
 
-        <TouchableOpacity
-          style={[styles.button, styles.saveButton]}
-          onPress={handleSave}
-        >
-          <ThemedText style={styles.buttonText}>Save</ThemedText>
-        </TouchableOpacity>
-      </View>
+            <View style={styles.kpiCell}>
+              <Text style={[typography.statLabel, { color: colors.textMuted }]}>
+                {t('predicted')}
+              </Text>
+              <Text style={[typography.h1, TabularNums, { color: colors.primary }]}>
+                {totalPredictedPoints.toFixed(1)}
+              </Text>
+            </View>
 
-      <View style={styles.pitchContainer}>
+            <View style={[styles.kpiDivider, { backgroundColor: colors.hairline }]} />
 
-        <View style={styles.pitchHeader}>
-          <View style={styles.ratingContainer}>
+            <View style={styles.kpiCell}>
+              <Text style={[typography.statLabel, { color: colors.textMuted }]}>
+                {t('bank')}
+              </Text>
+              <Text style={[typography.statValue, TabularNums, { color: colors.success }]}>
+                £{((managedSquad?.bank ?? 0) / 10).toFixed(1)}m
+              </Text>
+            </View>
           </View>
 
-          <View style={styles.pointsContainer}>
-            <ThemedText style={styles.pointsLabel}>Bank</ThemedText>
-            <Text style={[styles.pointsValue, { fontSize: 16 }]}>
-              {(inBank / 10).toFixed(1)}
+          <View
+            style={[
+              styles.gwStepper,
+              {
+                backgroundColor: colors.surfaceSubtle,
+                borderColor: colors.border,
+                borderRadius: radii.pill,
+              },
+            ]}
+          >
+            <ScalePressable
+              onPress={() => setGwOffset((p) => Math.max(0, p - 1))}
+              disabled={gwOffset === 0}
+              haptic="selection"
+              scaleTo={0.92}
+            >
+              <View style={[styles.stepBtn, { opacity: gwOffset === 0 ? 0.35 : 1 }]}>
+                <Ionicons
+                  name={isRTL ? 'chevron-forward' : 'chevron-back'}
+                  size={18}
+                  color={colors.text}
+                />
+              </View>
+            </ScalePressable>
+
+            <Text style={[typography.bodySemibold, TabularNums, { color: colors.text }]}>
+              {t('gameweek', { gw: simulatedGw })}
+            </Text>
+
+            <ScalePressable
+              onPress={() => setGwOffset((p) => (simulatedGw < 38 ? p + 1 : p))}
+              disabled={simulatedGw >= 38}
+              haptic="selection"
+              scaleTo={0.92}
+            >
+              <View style={[styles.stepBtn, { opacity: simulatedGw >= 38 ? 0.35 : 1 }]}>
+                <Ionicons
+                  name={isRTL ? 'chevron-back' : 'chevron-forward'}
+                  size={18}
+                  color={colors.text}
+                />
+              </View>
+            </ScalePressable>
+          </View>
+        </View>
+
+        <View style={styles.actionRow}>
+          <ScalePressable
+            onPress={handleOptimize}
+            disabled={!managedSquad}
+            haptic="medium"
+            style={styles.optimizeFlex}
+          >
+            <View
+              style={[
+                styles.actionBtn,
+                {
+                  backgroundColor: colors.primary,
+                  borderColor: colors.primary,
+                  borderRadius: radii.md,
+                  opacity: managedSquad ? 1 : 0.5,
+                },
+              ]}
+            >
+              <Ionicons name="sparkles-outline" size={16} color={colors.primaryText} />
+              <Text style={[typography.captionMedium, { color: colors.primaryText }]}>
+                {t('optimize_team')}
+              </Text>
+            </View>
+          </ScalePressable>
+
+          <ScalePressable
+            onPress={handleUndo}
+            disabled={!canUndo}
+            haptic="light"
+            style={styles.actionFlex}
+          >
+            <View
+              style={[
+                styles.actionBtn,
+                {
+                  backgroundColor: colors.surface,
+                  borderColor: colors.border,
+                  borderRadius: radii.md,
+                  opacity: canUndo ? 1 : 0.45,
+                },
+              ]}
+            >
+              <Ionicons name="arrow-undo-outline" size={16} color={colors.text} />
+              <Text style={[typography.captionMedium, { color: colors.text }]}>
+                {t('undo')}
+              </Text>
+            </View>
+          </ScalePressable>
+
+          <ScalePressable
+            onPress={handleReset}
+            disabled={!canUndo}
+            haptic="light"
+            style={styles.actionFlex}
+          >
+            <View
+              style={[
+                styles.actionBtn,
+                {
+                  backgroundColor: colors.surface,
+                  borderColor: colors.border,
+                  borderRadius: radii.md,
+                  opacity: canUndo ? 1 : 0.45,
+                },
+              ]}
+            >
+              <Ionicons name="refresh-outline" size={16} color={colors.danger} />
+              <Text style={[typography.captionMedium, { color: colors.danger }]}>
+                {t('reset_changes')}
+              </Text>
+            </View>
+          </ScalePressable>
+        </View>
+
+        {optSummary && (
+          <View
+            style={[
+              styles.optBanner,
+              {
+                backgroundColor: colors.successSoft,
+                borderColor: colors.success,
+                borderRadius: radii.md,
+              },
+            ]}
+          >
+            <View style={styles.optBody}>
+              <Text style={[typography.captionMedium, TabularNums, { color: colors.success }]}>
+                {t('team_optimized')} ·{' '}
+                {optSummary.xpGain > 0
+                  ? `+${optSummary.xpGain.toFixed(1)} xP`
+                  : t('optimize_already_best')}
+              </Text>
+              <Text
+                style={[
+                  typography.caption,
+                  { color: colors.text, writingDirection: isRTL ? 'rtl' : 'ltr' },
+                ]}
+              >
+                {t('optimize_summary', {
+                  formation: optSummary.formation,
+                  captain: optSummary.captainName,
+                  vice: optSummary.viceCaptainName,
+                })}
+              </Text>
+            </View>
+            <ScalePressable onPress={() => setOptSummary(null)} haptic="selection" hitSlop={8}>
+              <Ionicons name="close" size={16} color={colors.textSecondary} />
+            </ScalePressable>
+          </View>
+        )}
+
+        {swapSource && (
+          <View
+            style={[
+              styles.subBanner,
+              {
+                backgroundColor: colors.primarySoft,
+                borderColor: colors.primary,
+                borderRadius: radii.md,
+              },
+            ]}
+          >
+            <View style={styles.subBannerLeft}>
+              <Ionicons name="swap-vertical" size={18} color={colors.primary} />
+              <Text
+                style={[
+                  typography.captionMedium,
+                  {
+                    color: colors.primary,
+                    flexShrink: 1,
+                    writingDirection: isRTL ? 'rtl' : 'ltr',
+                  },
+                ]}
+              >
+                {swapSource.isBenched
+                  ? t('tap_starter_for_sub', { name: swapSource.web_name })
+                  : t('tap_starter_or_bench', { name: swapSource.web_name })}
+              </Text>
+            </View>
+            <ScalePressable
+              onPress={() => {
+                setSwapSource(null);
+                setSwapError(null);
+              }}
+              haptic="selection"
+            >
+              <Text style={[typography.captionMedium, { color: colors.danger }]}>
+                {t('cancel')}
+              </Text>
+            </ScalePressable>
+          </View>
+        )}
+
+        {swapError && (
+          <View
+            style={[
+              styles.errorBanner,
+              {
+                backgroundColor: colors.dangerSoft,
+                borderColor: colors.danger,
+                borderRadius: radii.md,
+              },
+            ]}
+          >
+            <Ionicons name="alert-circle-outline" size={16} color={colors.danger} />
+            <Text style={[typography.caption, { color: colors.danger, flex: 1 }]}>
+              {swapError}
             </Text>
           </View>
-        </View>
+        )}
+      </View>
 
-        {[1, 2, 3, 4].map((position: any) => (
-          <View key={position} style={styles.startingGrid}>
-            {starting.map((player, index) =>
-              position === player.element_type && (
-                <View key={player.id} style={styles.gridItem}>
-                  {renderPlayer(player, index)}
+      {managedSquad ? (
+        <TeamPitch
+          cardMode="points"
+          goalkeepers={pitchGroups.goalkeepers}
+          defenders={pitchGroups.defenders}
+          midfielders={pitchGroups.midfielders}
+          forwards={pitchGroups.forwards}
+          bench={pitchGroups.bench}
+          showBench
+          selectedPlayer={swapSource?.id}
+          onPlayerPress={handlePlayerPress}
+        />
+      ) : null}
+
+      <BottomSheetModal
+        visible={actionSheetVisible}
+        onClose={() => setActionSheetVisible(false)}
+        title={selectedNode?.web_name || t('player_actions')}
+        subtitle={
+          selectedNode
+            ? `${selectedNode.team_short_name} · ${selectedNode.position} · £${(selectedNode.selling_price / 10).toFixed(1)}m · ${selectedNode.next_opponent_label}`
+            : undefined
+        }
+      >
+        <View style={styles.sheetList}>
+          {sheetActions
+            .filter((item) => item.visible)
+            .map((item) => (
+              <ScalePressable
+                key={item.label}
+                onPress={item.onPress}
+                haptic="selection"
+                scaleTo={0.985}
+              >
+                <View
+                  style={[
+                    styles.sheetRow,
+                    {
+                      backgroundColor: colors.surfaceSubtle,
+                      borderColor: colors.border,
+                      borderRadius: radii.md,
+                    },
+                  ]}
+                >
+                  <View style={styles.sheetRowLeft}>
+                    <Ionicons
+                      name={item.icon}
+                      size={18}
+                      color={item.tint ?? colors.text}
+                    />
+                    <Text
+                      style={[
+                        typography.bodyMedium,
+                        { color: item.tint ?? colors.text },
+                      ]}
+                    >
+                      {item.label}
+                    </Text>
+                  </View>
+                  <Ionicons
+                    name={isRTL ? 'chevron-back' : 'chevron-forward'}
+                    size={16}
+                    color={colors.textMuted}
+                  />
                 </View>
-              )
+              </ScalePressable>
+            ))}
+        </View>
+      </BottomSheetModal>
+
+      <BottomSheetModal
+        visible={pickerVisible}
+        onClose={() => setPickerVisible(false)}
+        title={t('choose_replacement')}
+        subtitle={
+          selectedNode && managedSquad
+            ? `${t('replacing')} ${selectedNode.web_name} (${selectedNode.position}) · ${t('available_budget_label')}: £${((managedSquad.bank + selectedNode.selling_price) / 10).toFixed(1)}m`
+            : undefined
+        }
+      >
+        <View style={styles.pickerContainer}>
+          <View
+            style={[
+              styles.searchBar,
+              {
+                backgroundColor: colors.surfaceSubtle,
+                borderColor: colors.border,
+                borderRadius: radii.md,
+              },
+            ]}
+          >
+            <Ionicons name="search-outline" size={18} color={colors.textMuted} />
+            <TextInput
+              style={[
+                styles.searchInput,
+                { color: colors.text, writingDirection: isRTL ? 'rtl' : 'ltr' },
+              ]}
+              placeholder={t('search_players')}
+              placeholderTextColor={colors.textMuted}
+              value={pickerQuery}
+              onChangeText={setPickerQuery}
+            />
+            {pickerQuery.length > 0 && (
+              <Pressable onPress={() => setPickerQuery('')} hitSlop={8}>
+                <Ionicons name="close-circle" size={18} color={colors.textMuted} />
+              </Pressable>
             )}
           </View>
-        ))}
-      </View>
 
-      <View style={styles.benchContainer}>
-        {/* <ThemedText style={styles.benchLabel}>Bench</ThemedText> */}
-        <View style={styles.benchRow}>
-          {bench.map(renderPlayer)}
+          <FlatList
+            data={replacementList}
+            keyExtractor={(item) => item.id.toString()}
+            style={styles.pickerList}
+            showsVerticalScrollIndicator={false}
+            renderItem={({ item }) => (
+              <ScalePressable
+                onPress={() => handleSelectReplacement(item)}
+                haptic="selection"
+                scaleTo={0.985}
+                style={styles.candidateWrap}
+              >
+                <View
+                  style={[
+                    styles.candidateRow,
+                    {
+                      backgroundColor: colors.surface,
+                      borderColor: colors.border,
+                      borderRadius: radii.md,
+                    },
+                  ]}
+                >
+                  <PlayerImage image={item.code} width={34} height={42} />
+                  <View style={styles.candidateInfo}>
+                    <Text
+                      numberOfLines={1}
+                      style={[typography.bodySemibold, { color: colors.text }]}
+                    >
+                      {item.web_name}
+                    </Text>
+                    <View style={styles.candidateSub}>
+                      <Text style={[typography.caption, { color: colors.textSecondary }]}>
+                        {item.team_short_name}
+                      </Text>
+                      <PositionBadge position={item.position} compact />
+                      <FdrPill
+                        difficulty={item.next_opponent_fdr || 3}
+                        label={item.next_opponent_label}
+                        size="sm"
+                      />
+                    </View>
+                  </View>
+
+                  <View
+                    style={[
+                      styles.xpPill,
+                      { backgroundColor: colors.primarySoft, borderRadius: radii.sm },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        typography.micro,
+                        TabularNums,
+                        { color: colors.primary },
+                      ]}
+                    >
+                      £{(item.now_cost / 10).toFixed(1)}m · {item.xp_5gw.toFixed(1)} xP
+                    </Text>
+                  </View>
+                </View>
+              </ScalePressable>
+            )}
+            ListEmptyComponent={
+              <View style={styles.emptyWrap}>
+                <Text style={[typography.bodyMedium, { color: colors.textSecondary }]}>
+                  {t('no_matching_players')}
+                </Text>
+              </View>
+            }
+          />
         </View>
-      </View>
-
-      {renderPlayerModal()}
-      {/* {renderTransferModal()} */}
-    </ThemedView>
+      </BottomSheetModal>
+    </ScrollView>
   );
 };
 
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    padding: 16,
   },
-  loadingContainer: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
+  scrollContent: {
+    paddingBottom: 32,
+    gap: 10,
   },
-  header: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 20,
+  topPadding: {
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    gap: 10,
   },
-  pitchHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    position: 'absolute',
-    width: '100%',
-    top: 20,
-    paddingHorizontal: 20
+  headerCard: {
+    padding: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+    gap: 12,
   },
-  ratingContainer: {
-    alignItems: 'center',
-  },
-  ratingLabel: {
-    fontSize: 12,
-    opacity: 0.7,
-  },
-  ratingValue: {
-    fontSize: 24,
-    fontWeight: 'bold',
-  },
-  gameweekSelector: {
+  kpiRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#f0f0f0',
-    borderRadius: 8,
-    padding: 4,
-  },
-  gameweekText: {
-    fontSize: 16,
-    fontWeight: '600',
-    marginHorizontal: 12,
-  },
-  pointsContainer: {
-    alignItems: 'center',
-  },
-  pointsLabel: {
-    fontSize: 12,
-    opacity: 0.7,
-  },
-  pointsValue: {
-    fontSize: 24,
-    fontWeight: 'bold',
-  },
-  buttonContainer: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    marginBottom: 20,
-  },
-  button: {
-    flex: 1,
-    padding: 12,
-    borderRadius: 8,
-    alignItems: 'center',
-    marginHorizontal: 4,
-  },
-  resetButton: {
-    backgroundColor: '#FF3B30',
-  },
-  optimizeButton: {
-    backgroundColor: '#007AFF',
-  },
-  saveButton: {
-    backgroundColor: '#34C759',
-  },
-  buttonText: {
-    color: '#FFFFFF',
-    fontSize: 14,
-    fontWeight: '600',
-  },
-  pitchContainer: {
-    flex: 1,
-    backgroundColor: '#4CAF50',
-    borderRadius: 8,
-    padding: 10,
-  },
-  startingGrid: {
-    flex: 1,
-    flexDirection: 'row',
-    // flexWrap: 'wrap',
-    justifyContent: 'center',
-    // alignContent: 'space-around',
-  },
-  gridItem: {
-    // width: '25%',
-    // aspectRatio: 1,
-    marginBottom: 8,
-  },
-  playerContainer: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  playerCard: {
-    width: '100%',
-    padding: 8,
-    borderRadius: 8,
-    backgroundColor: '#FFFFFF',
-    alignItems: 'center',
-  },
-  captainCard: {
-    borderColor: '#FFD700',
-    borderWidth: 2,
-  },
-  playerName: {
-    fontSize: 12,
-    fontWeight: '600',
-    textAlign: 'center',
-  },
-  playerPoints: {
-    fontSize: 14,
-    fontWeight: 'bold',
-  },
-  captainBadge: {
-    position: 'absolute',
-    top: -8,
-    right: -8,
-    width: 20,
-    height: 20,
-    borderRadius: 10,
-    backgroundColor: '#FFD700',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  viceCaptainBadge: {
-    position: 'absolute',
-    top: -8,
-    left: -8,
-    width: 20,
-    height: 20,
-    borderRadius: 10,
-    backgroundColor: '#C0C0C0',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  captainText: {
-    fontSize: 12,
-    fontWeight: 'bold',
-    color: '#000000',
-  },
-  benchContainer: {
-    marginTop: 20,
-  },
-  benchLabel: {
-    fontSize: 14,
-    fontWeight: '600',
-    marginBottom: 8,
-  },
-  benchRow: {
-    flexDirection: 'row',
     justifyContent: 'space-between',
   },
-  modalContainer: {
+  kpiCell: {
     flex: 1,
-    justifyContent: 'flex-end',
-    backgroundColor: 'rgba(0, 0, 0, 0.5)',
+    alignItems: 'center',
+    gap: 2,
   },
-  modalContent: {
-    backgroundColor: '#FFFFFF',
-    borderTopLeftRadius: 16,
-    borderTopRightRadius: 16,
-    padding: 16,
-    maxHeight: '80%',
+  kpiDivider: {
+    width: StyleSheet.hairlineWidth,
+    height: 30,
   },
-  modalOption: {
-    padding: 16,
-    borderBottomWidth: 1,
-    borderBottomColor: '#f0f0f0',
+  gwStepper: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    padding: 5,
+    borderWidth: StyleSheet.hairlineWidth,
   },
-  modalOptionCancel: {
-    borderBottomWidth: 0,
+  stepBtn: {
+    width: 32,
+    height: 32,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  modalOptionText: {
-    fontSize: 16,
-    textAlign: 'center',
+  actionRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  optimizeFlex: {
+    flex: 1.4,
+  },
+  actionFlex: {
+    flex: 1,
+  },
+  actionBtn: {
+    height: 40,
+    borderWidth: StyleSheet.hairlineWidth,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  optBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderWidth: 1,
+    gap: 8,
+  },
+  optBody: {
+    flex: 1,
+    gap: 2,
+  },
+  subBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderWidth: 1,
+    gap: 8,
+  },
+  subBannerLeft: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  errorBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderWidth: 1,
+    gap: 8,
+  },
+  sheetList: {
+    gap: 8,
+  },
+  sheetRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 13,
+    paddingHorizontal: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  sheetRowLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  pickerContainer: {
+    gap: 10,
+  },
+  searchBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    height: 42,
+    paddingHorizontal: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+    gap: 8,
   },
   searchInput: {
-    height: 40,
-    borderWidth: 1,
-    borderColor: '#f0f0f0',
-    borderRadius: 8,
-    paddingHorizontal: 12,
-    marginBottom: 16,
+    flex: 1,
+    fontSize: 14,
+    height: '100%',
   },
-  noTeamText: {
-    fontSize: 16,
-    textAlign: 'center',
-    marginTop: 20,
+  pickerList: {
+    maxHeight: 340,
   },
-  errorText: {
-    fontSize: 16,
-    textAlign: 'center',
-    marginTop: 20,
-    color: '#FF3B30',
+  candidateWrap: {
+    marginVertical: 4,
+  },
+  candidateRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+    gap: 10,
+  },
+  candidateInfo: {
+    flex: 1,
+    gap: 3,
+  },
+  candidateSub: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  xpPill: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+  },
+  emptyWrap: {
+    padding: 28,
+    alignItems: 'center',
   },
 });

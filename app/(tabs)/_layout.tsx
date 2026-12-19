@@ -1,26 +1,33 @@
 import { Ionicons } from '@expo/vector-icons';
 import { Tabs } from 'expo-router';
+import React from 'react';
 import { useTranslation } from 'react-i18next';
-import { useThemeStore } from '../../src/stores/themeStore';
+import { StyleSheet } from 'react-native';
+import { useTheme } from '@/src/context/ThemeContext';
+import type { IoniconsName } from '@/src/navigation/types';
 
 export default function TabLayout() {
   const { t } = useTranslation();
-  const theme = useThemeStore((state) => state.theme);
+  const { colors } = useTheme();
 
   return (
     <Tabs
       screenOptions={({ route }) => ({
-        tabBarActiveTintColor: '#3D619B',
-        tabBarInactiveTintColor: theme === 'dark' ? '#FFFFFF80' : '#00000080',
+        tabBarActiveTintColor: colors.primary,
+        tabBarInactiveTintColor: colors.tabIconDefault,
         tabBarStyle: {
-          backgroundColor: theme === 'dark' ? '#111827' : '#FFFFFF',
+          backgroundColor: colors.tabBarBackground,
+          borderTopWidth: StyleSheet.hairlineWidth,
+          borderTopColor: colors.tabBarBorder,
         },
         headerStyle: {
-          backgroundColor: theme === 'dark' ? '#111827' : '#FFFFFF',
+          backgroundColor: colors.headerBackground,
+          borderBottomWidth: StyleSheet.hairlineWidth,
+          borderBottomColor: colors.hairline,
         },
-        headerTintColor: theme === 'dark' ? '#FFFFFF' : '#000000',
+        headerTintColor: colors.headerText,
         tabBarIcon: ({ focused, color, size }) => {
-          let iconName;
+          let iconName: IoniconsName;
 
           switch (route.name) {
             case 'index':
@@ -33,13 +40,13 @@ export default function TabLayout() {
               iconName = focused ? 'trending-up' : 'trending-up-outline';
               break;
             case 'fixtures':
-              iconName = focused ? 'star' : 'star-outline';
+              iconName = focused ? 'football' : 'football-outline';
               break;
             case 'predictions':
-              iconName = focused ? 'analytics' : 'analytics-outline';
+              iconName = focused ? 'stats-chart' : 'stats-chart-outline';
               break;
             default:
-              iconName = 'list';
+              iconName = focused ? 'list' : 'list-outline';
           }
 
           return <Ionicons name={iconName} size={size} color={color} />;
@@ -53,12 +60,6 @@ export default function TabLayout() {
         }}
       />
       <Tabs.Screen
-        name="my-team"
-        options={{
-          title: t('my_team'),
-        }}
-      />
-      <Tabs.Screen
         name="transfers"
         options={{
           title: t('transfers'),
@@ -68,6 +69,18 @@ export default function TabLayout() {
         name="price-changes"
         options={{
           title: t('price_changes'),
+        }}
+      />
+      <Tabs.Screen
+        name="fixtures"
+        options={{
+          title: t('fixtures'),
+        }}
+      />
+      <Tabs.Screen
+        name="predictions"
+        options={{
+          title: t('predictions'),
         }}
       />
     </Tabs>

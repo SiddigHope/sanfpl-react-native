@@ -1,25 +1,62 @@
-import { create } from 'zustand';
-import { persist, createJSONStorage } from 'zustand/middleware';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { create } from 'zustand';
+import { createJSONStorage, persist } from 'zustand/middleware';
+import type { ResolvedTheme, ThemeMode } from '@/constants/theme';
 
-type Theme = 'light' | 'dark';
-
-interface ThemeState {
-  theme: Theme;
-  setTheme: (theme: Theme) => void;
-  toggleTheme: () => void;
+export interface ThemeState {
+  preference: ThemeMode;
+  theme: ResolvedTheme;
+  setPreference: (preference: ThemeMode) => void;
+  setTheme: (theme: ResolvedTheme) => void;
+  toggleTheme: (currentResolved?: ResolvedTheme) => void;
 }
 
-export const useThemeStore = create<ThemeState>(
+export const useThemeStore = create<ThemeState>()(
   persist(
     (set) => ({
+      preference: 'system',
       theme: 'light',
-      setTheme: (theme) => set({ theme }),
-      toggleTheme: () => set((state) => ({ theme: state.theme === 'light' ? 'dark' : 'light' })),
+      setPreference: (preference) =>
+        set((state) => ({
+          preference,
+          theme: preference === 'system' ? state.theme : preference,
+        })),
+      setTheme: (theme) => set({ theme, preference: theme }),
+      toggleTheme: (currentResolved) =>
+        set((state) => {
+          const base = currentResolved ?? state.theme;
+          const next: ResolvedTheme = base === 'dark' ? 'light' : 'dark';
+          return { theme: next, preference: next };
+        }),
     }),
     {
       name: 'theme-storage',
       storage: createJSONStorage(() => AsyncStorage),
+      merge: (persistedState, currentState) => {
+        const persisted = (persistedState ?? {}) as Partial<ThemeState> | undefined;
+        if (!persisted) return currentState;
+
+        const hydratedTheme: ResolvedTheme =
+          persisted.theme === 'dark' || persisted.theme === 'light'
+            ? persisted.theme
+            : currentState.theme;
+
+        const hydratedPreference: ThemeMode =
+          persisted.preference === 'system' ||
+          persisted.preference === 'light' ||
+          persisted.preference === 'dark'
+            ? persisted.preference
+            : persisted.theme === 'dark' || persisted.theme === 'light'
+              ? persisted.theme
+              : currentState.preference;
+
+        return {
+          ...currentState,
+          ...persisted,
+          theme: hydratedTheme,
+          preference: hydratedPreference,
+        };
+      },
     }
   )
 );

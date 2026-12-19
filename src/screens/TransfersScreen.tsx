@@ -1,311 +1,692 @@
-import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
+import { Ionicons } from '@expo/vector-icons';
 import React, { useEffect, useMemo, useState } from 'react';
-import { useTranslation } from 'react-i18next';
-import { RefreshControl, ScrollView, StyleSheet, TouchableOpacity, View } from 'react-native';
+import { RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { TabularNums } from '@/constants/theme';
+import { useLanguage } from '@/src/context/LanguageContext';
+import { useTheme } from '@/src/context/ThemeContext';
+import EnterTeamIdTextInput from '../components/EnterTeamIdTextInput';
 import { PlayerCard } from '../components/PlayerCard';
 import { PlayerCardStats } from '../components/PlayerCardStats';
+import {
+  FplStatusBanner,
+  SectionHeader,
+  SegmentedControl,
+  SkeletonList,
+  type SegmentedOption,
+} from '../components/ui';
 import { useFPLStore } from '../stores/fplStore';
-
-type Position = 'ALL' | 'GK' | 'DEF' | 'MID' | 'FWD';
-
-interface TransferRecommendation {
-  sell: PlayerDisplay;
-  buy: PlayerDisplay|any;
-  reason: string;
-}
-
-interface PlayerDisplay {
-  id: number;
-  web_name: string;
-  team_short_name: string;
-  position: string;
-  now_cost: number;
-  form: string;
-  photo: string;
-}
+import {
+  calculateAvailableFreeTransfers,
+  resolveDefaultFixturesGameweek,
+} from '../utils/fplHelpers';
+import {
+  enrichPicksWithInferredPurchasePrice,
+  recommendTransfers,
+  type DoubleTransferRecommendation,
+  type PositionFilter,
+  type SingleTransferRecommendation,
+} from '../utils/transferEngine';
+import {
+  buildXPContext,
+  calculateMultiHorizonXP,
+  type FPLFixtureRaw,
+  type FPLPlayerRaw,
+  type FPLTeamRaw,
+} from '../utils/xpEngine';
 
 export default function TransfersScreen() {
-  const { t } = useTranslation();
+  const { t, isRTL } = useLanguage();
+  const { colors, radii, shadows, typography } = useTheme();
   const {
     players,
     teams,
+    events,
     fixtures,
     userTeam,
     teamId,
     currentGameweek,
+    nextGameweek,
     isLoading,
     bank,
+    freeTransfers,
+    managerHistory,
+    managerTransfers,
     fetchGlobalData,
     fetchUserTeam,
   } = useFPLStore();
 
-  const [selectedPosition, setSelectedPosition] = useState<Position>('ALL');
-  const [recommendations, setRecommendations] = useState<TransferRecommendation[]>([]);
+  const targetGw = useMemo(
+    () =>
+      resolveDefaultFixturesGameweek(
+        events,
+        nextGameweek || currentGameweek || 1
+      ),
+    [events, nextGameweek, currentGameweek]
+  );
 
-  // 🧩 Load user team when ID or GW changes
+  const [selectedPosition, setSelectedPosition] = useState<PositionFilter>('ALL');
+
+  const positionOptions: SegmentedOption<PositionFilter>[] = useMemo(
+    () => [
+      { value: 'ALL', label: t('all') },
+      { value: 'GK', label: 'GK' },
+      { value: 'DEF', label: 'DEF' },
+      { value: 'MID', label: 'MID' },
+      { value: 'FWD', label: 'FWD' },
+    ],
+    [t]
+  );
+
   useEffect(() => {
-    if (teamId && currentGameweek) fetchUserTeam(currentGameweek);
-  }, [teamId, currentGameweek]);
-
-  // 🧮 Fixture difficulty calculator
-  const calculateFixtureDifficulty = (teamId: number, nextFixtures = 5) => {
-    if (!fixtures?.length) return 3;
-    const upcoming = fixtures
-      .filter((f: any) => (f.team_h === teamId || f.team_a === teamId) && !f.finished)
-      .slice(0, nextFixtures);
-    if (upcoming.length === 0) return 3;
-    const total = upcoming.reduce((sum:any, f:any) => {
-      const diff = teamId === f.team_h ? f.team_h_difficulty : f.team_a_difficulty;
-      return sum + diff;
-    }, 0);
-    return total / upcoming.length;
-  };
-
-  // 🧩 Enrich players with extra info
-  const enrichedPlayers = useMemo(() => {
-    if (!players?.length || !teams?.length) return [];
-    return players.map(p => {
-      const team = teams.find(t => t.id === p.team);
-      const team_short_name = team?.short_name || '';
-      const position = ['GK', 'DEF', 'MID', 'FWD'][p.element_type - 1];
-      const fixture_difficulty = calculateFixtureDifficulty(p.team);
-      const photo = p.code
-      const code = p.code
-      return { ...p, team_short_name, position, fixture_difficulty, photo, code };
-    });
-  }, [players, teams, fixtures]);
-
-  // 🧠 Transfer Reason Generator
-  const getTransferReason = (sell: any, buy: any) => {
-    const reasons: string[] = [];
-    if (parseFloat(sell.form) < 2.0) reasons.push('poor form');
-    if (sell.chance_of_playing_next_round !== null && sell.chance_of_playing_next_round < 75)
-      reasons.push('injury risk');
-    if (sell.fixture_difficulty >= 4) reasons.push('tough fixtures');
-    return `Replace ${sell.web_name} due to ${reasons.join(', ')}. ${buy.web_name} has better form (${buy.form}) and easier fixtures.`;
-  };
-
-  // 🧩 Personalized recommendations (rule-based)
-  const getRecommendations = (): TransferRecommendation[] => {
-    if (!userTeam?.picks?.length) return [];
-
-    const userPicks = userTeam.picks
-      .map((pick:any) => enrichedPlayers.find(p => p.id === pick.element))
-      .filter(Boolean);
-
-    const userPlayers = selectedPosition === "ALL" ? userPicks :
-      userPicks.filter((p: any) => p.position === selectedPosition)
-
-    const userPlayersIds = userPlayers
-      .map((p: any) => p.id)
-
-    // Define thresholds per position
-    const thresholds:any = {
-      1: { poorForm: 3.0, hardFixture: 4, injuryChance: 75 }, // GK
-      2: { poorForm: 3.5, hardFixture: 4, injuryChance: 75 }, // DEF
-      3: { poorForm: 4.0, hardFixture: 3.5, injuryChance: 75 }, // MID
-      4: { poorForm: 4.5, hardFixture: 3.5, injuryChance: 75 }, // FWD
-    };
-
-    // const underperformers = userPlayers.filter(p => {
-    //   const poorForm = parseFloat(p.form) < 3.5; // return t0 2.0
-    //   const injury = p.chance_of_playing_next_round !== null && p.chance_of_playing_next_round < 75;
-    //   const hardFixtures = p.fixture_difficulty >= 3.5; // return to 4
-    //   return poorForm || injury || hardFixtures;
-    // });
-
-    const underperformers = userPlayers.filter((p: any) => {
-      const { poorForm, hardFixture, injuryChance } = thresholds[p.element_type] || thresholds[3];
-      const form = parseFloat(p.form);
-      const isPoorForm = form < poorForm;
-      const isInjured = p.chance_of_playing_next_round !== null && p.chance_of_playing_next_round < injuryChance;
-      const hasHardFixtures = p.fixture_difficulty && p.fixture_difficulty >= hardFixture;
-
-      return isPoorForm || isInjured || hasHardFixtures;
-    });
-
-    const recs: TransferRecommendation[] = [];
-    underperformers.forEach((player: any) => {
-      const bestAlternative = enrichedPlayers
-        .filter(
-          p =>
-            p.position === player.position &&
-            p.id !== player.id && !userPlayersIds.includes(p.id) &&
-            // parseFloat(p.form) > 5.0 &&
-            parseFloat(p.form) > thresholds[p.element_type].poorForm + 1.5 && // must be clearly better
-            p.fixture_difficulty < 3 &&
-            p.now_cost <= (bank + player.now_cost)
-        )
-        .sort((a, b) => parseFloat(b.form) - parseFloat(a.form))[0];
-
-      if (bestAlternative) {
-        recs.push({
-          sell: player,
-          buy: bestAlternative,
-          reason: getTransferReason(player, bestAlternative),
-        });
-      }
-    });
-
-    return recs.slice(0, 5);
-  };
-
-  // 🌍 Global recommendations for users without a team ID
-  const getGlobalRecommendations = (): any[] => {
-    const filtered = selectedPosition === 'ALL'
-      ? enrichedPlayers
-      : enrichedPlayers.filter(p => p.position === selectedPosition);
-    return filtered
-      .sort((a, b) => parseFloat(b.value_form) - parseFloat(a.value_form))
-      .slice(0, 5);
-  };
-
-  // 🌀 Update recommendations whenever data changes
-  useEffect(() => {
-    if (players.length && teams.length && fixtures?.length) {
-      setRecommendations(teamId ? getRecommendations() : []);
+    if (teamId && currentGameweek) {
+      fetchUserTeam(currentGameweek);
     }
-  }, [players, teams, fixtures, teamId, userTeam, selectedPosition]);
+  }, [teamId, currentGameweek, fetchUserTeam]);
 
-  // 🔄 Pull to refresh
+  const engineOutput = useMemo(() => {
+    if (!teamId || !userTeam?.picks?.length || !players.length || !teams.length) {
+      return null;
+    }
+
+    const resolvedFreeTransfers = managerHistory
+      ? calculateAvailableFreeTransfers(managerHistory)
+      : freeTransfers || 1;
+
+    const picksWithCost = enrichPicksWithInferredPurchasePrice(
+      userTeam.picks,
+      managerTransfers
+    );
+
+    return recommendTransfers({
+      players: players as FPLPlayerRaw[],
+      teams: teams as FPLTeamRaw[],
+      fixtures: (fixtures || []) as FPLFixtureRaw[],
+      currentGameweek: targetGw,
+      picks: picksWithCost,
+      bank: Number(userTeam?.entry_history?.bank ?? bank ?? 0),
+      freeTransfers: resolvedFreeTransfers,
+      positionFilter: selectedPosition,
+      horizon: 5,
+    });
+  }, [
+    teamId,
+    userTeam,
+    players,
+    teams,
+    fixtures,
+    targetGw,
+    bank,
+    managerHistory,
+    managerTransfers,
+    freeTransfers,
+    selectedPosition,
+  ]);
+
+  const formatSingleReason = (rec: SingleTransferRecommendation): string => {
+    const rd = rec.reasonData;
+    if (!rd) return rec.reason;
+    const parts: string[] = [
+      t('rec_reason_gain', {
+        gain: rd.netGain.toFixed(1),
+        horizon: rd.horizon,
+      }),
+    ];
+    if (rd.dgwGw) {
+      parts.push(t('rec_reason_dgw', { gw: rd.dgwGw }));
+    }
+    if (rd.sellReasonKey) {
+      parts.push(
+        t('rec_reason_replaces', {
+          reason: t(rd.sellReasonKey as any, rd.sellReasonParams),
+        })
+      );
+    }
+    if (!rd.isGk && rd.xgi90 > 0) {
+      parts.push(`${rd.xgi90.toFixed(2)} ${t('xgi_label')}/90`);
+    } else if (rd.isGk) {
+      parts.push(`${rd.rawXP.toFixed(1)} ${t('expected_points_short')}`);
+    }
+    return parts.join(' • ');
+  };
+
+  const formatComboReason = (combo: DoubleTransferRecommendation): string => {
+    const rd = combo.reasonData;
+    if (!rd) return combo.reason;
+    const base = t('combo_reason_summary', {
+      gain: rd.netGain.toFixed(1),
+      horizon: rd.horizon,
+      cost: rd.netCostMillions.toFixed(1),
+    });
+    return rd.dgwGw
+      ? `${base} • ${t('rec_reason_dgw', { gw: rd.dgwGw })}`
+      : base;
+  };
+
+  const globalRecommendations = useMemo(() => {
+    if (teamId || !players.length || !teams.length) return [];
+
+    const context = buildXPContext(
+      teams as FPLTeamRaw[],
+      (fixtures || []) as FPLFixtureRaw[],
+      targetGw
+    );
+    const posNames = ['GK', 'DEF', 'MID', 'FWD'];
+
+    return players
+      .map((p: any) => {
+        const position = posNames[p.element_type - 1] || 'MID';
+        const multiXP = calculateMultiHorizonXP(
+          p as FPLPlayerRaw,
+          targetGw,
+          context,
+          5
+        );
+        const priceM = Math.max(4.0, (p.now_cost || 50) / 10);
+        return {
+          ...p,
+          team_short_name: context.teamsById.get(p.team)?.short_name || '',
+          position,
+          xp_5gw: multiXP.totalWeightedXP,
+          value_score: multiXP.totalWeightedXP / priceM,
+        };
+      })
+      .filter(
+        (p) =>
+          (selectedPosition === 'ALL' || p.position === selectedPosition) &&
+          (p.minutes || 0) > 0
+      )
+      .sort((a, b) => b.xp_5gw - a.xp_5gw || b.value_score - a.value_score)
+      .slice(0, 6);
+  }, [teamId, players, teams, fixtures, targetGw, selectedPosition]);
+
   const handleRefresh = async () => {
     await fetchGlobalData();
-    if (teamId && currentGameweek) await fetchUserTeam(currentGameweek);
+    if (teamId && currentGameweek) {
+      await fetchUserTeam(currentGameweek);
+    }
   };
 
-  // 🧱 UI Rendering
-  const positions: Position[] = ['ALL', 'GK', 'DEF', 'MID', 'FWD'];
+  const singleRecommendations = engineOutput?.singleTransfers ?? [];
+  const doubleRecommendations = engineOutput?.doubleTransfers ?? [];
 
   return (
     <ScrollView
-      style={styles.container}
-      refreshControl={<RefreshControl refreshing={isLoading} onRefresh={handleRefresh} />}
+      style={[styles.container, { backgroundColor: colors.background }]}
+      contentContainerStyle={styles.scrollContent}
+      showsVerticalScrollIndicator={false}
+      refreshControl={
+        <RefreshControl
+          refreshing={isLoading}
+          onRefresh={handleRefresh}
+          tintColor={colors.primary}
+          colors={[colors.primary]}
+        />
+      }
     >
-      <ThemedView style={styles.header}>
-        <ThemedText style={styles.title}>{t('transfers')}</ThemedText>
-      </ThemedView>
-
-      <View style={styles.filterContainer}>
-        {positions.map(pos => (
-          <TouchableOpacity
-            key={pos}
-            onPress={() => setSelectedPosition(pos)}
-            style={[styles.filterButton, pos === selectedPosition && styles.filterButtonActive]}
-          >
-            <ThemedText
-              style={[styles.filterText, pos === selectedPosition && styles.filterTextActive]}
-            >
-              {pos}
-            </ThemedText>
-          </TouchableOpacity>
-        ))}
+      <FplStatusBanner onRetry={handleRefresh} />
+      <View style={styles.filterPad}>
+        <SegmentedControl
+          options={positionOptions}
+          value={selectedPosition}
+          onChange={setSelectedPosition}
+        />
       </View>
 
-      {!teamId ? (
-        <ThemedView style={styles.section}>
-          <ThemedText style={styles.noIdMessage}>
-            {t('Add your FPL Team ID to get personalized transfer recommendations')}
-          </ThemedText>
-          <ThemedText style={styles.sectionTitle}>{t('Popular Transfers (Global)')}</ThemedText>
-          {getGlobalRecommendations().map(p => (
+      {isLoading && players.length === 0 ? (
+        <SkeletonList count={5} />
+      ) : !teamId ? (
+        <View style={styles.section}>
+          <View style={styles.sectionPad}>
+            <EnterTeamIdTextInput compact />
+          </View>
+
+          <View style={styles.sectionPad}>
+            <SectionHeader
+              title={t('popular_transfers_global')}
+              subtitle={t('popular_transfers_sub')}
+              icon="trending-up-outline"
+            />
+          </View>
+
+          {globalRecommendations.map((p) => (
             <PlayerCardStats
               key={p.id}
               name={p.web_name}
-              showPhoto={true}
+              showPhoto
               player={p}
               opta_code={p.opta_code}
               team={p.team_short_name}
               position={p.position}
               price={p.now_cost}
-              points={p.total_points}
+              points={Math.round(p.xp_5gw * 10) / 10}
               form={p.form}
             />
           ))}
-        </ThemedView>
+        </View>
       ) : (
-        <ThemedView style={styles.section}>
-          <ThemedText style={styles.sectionTitle}>{t('Recommended Transfers')}</ThemedText>
-          {recommendations.length === 0 ? (
-            <ThemedText style={styles.noIdMessage}>
-              {t('No transfer recommendations at the moment.')}
-            </ThemedText>
+        <View style={styles.section}>
+          <View style={styles.sectionPad}>
+            <SectionHeader
+              title={t('recommended_transfers')}
+              subtitle={t('recommended_transfers_sub')}
+              icon="swap-horizontal-outline"
+            />
+          </View>
+
+          {singleRecommendations.length === 0 ? (
+            <View
+              style={[
+                styles.emptyCard,
+                {
+                  backgroundColor: colors.surface,
+                  borderColor: colors.border,
+                  borderRadius: radii.lg,
+                },
+              ]}
+            >
+              <Ionicons name="checkmark-done-circle-outline" size={28} color={colors.success} />
+              <Text
+                style={[
+                  typography.bodyMedium,
+                  {
+                    color: colors.text,
+                    textAlign: 'center',
+                    writingDirection: isRTL ? 'rtl' : 'ltr',
+                  },
+                ]}
+              >
+                {t('no_recommendations')}
+              </Text>
+              <Text
+                style={[
+                  typography.caption,
+                  {
+                    color: colors.textSecondary,
+                    textAlign: 'center',
+                    writingDirection: isRTL ? 'rtl' : 'ltr',
+                  },
+                ]}
+              >
+                {t('no_recommendations_sub')}
+              </Text>
+            </View>
           ) : (
-            recommendations.map((rec, index) => (
-              <View key={index} style={styles.recommendationContainer}>
-                <View style={styles.transferPair}>
-                  <View style={styles.playerOut}>
-                    <PlayerCard
-                      name={rec.sell.web_name}
-                      team={rec.sell.team_short_name}
-                      position={rec.sell.position}
-                      price={rec.sell.now_cost}
-                      form={rec.sell.form}
-                      player_image={true}
-                      player={rec.sell}
-                      statusColor="#FF4444"
-                    />
+            singleRecommendations.map((rec, index) => {
+              const isHit = rec.transferType === 'HIT_WORTH_IT';
+              return (
+                <View
+                  key={`${rec.sell.id}-${rec.buy.id}-${index}`}
+                  style={[
+                    styles.recCard,
+                    shadows.sm,
+                    {
+                      backgroundColor: colors.surface,
+                      borderColor: colors.border,
+                      borderRadius: radii.lg,
+                    },
+                  ]}
+                >
+                  <View style={styles.recBadgeRow}>
+                    <View
+                      style={[
+                        styles.typeBadge,
+                        {
+                          backgroundColor: isHit ? colors.warningSoft : colors.primarySoft,
+                          borderRadius: radii.pill,
+                        },
+                      ]}
+                    >
+                      <Ionicons
+                        name={isHit ? 'flash-outline' : 'swap-horizontal'}
+                        size={12}
+                        color={isHit ? colors.warning : colors.primary}
+                      />
+                      <Text
+                        style={[
+                          typography.micro,
+                          { color: isHit ? colors.warning : colors.primary },
+                        ]}
+                      >
+                        {isHit ? t('hit_worth_it') : t('free_transfer')}
+                      </Text>
+                    </View>
+
+                    <View
+                      style={[
+                        styles.gainPill,
+                        {
+                          backgroundColor: colors.priceRiseSoft,
+                          borderRadius: radii.pill,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          typography.captionMedium,
+                          TabularNums,
+                          { color: colors.priceRise },
+                        ]}
+                      >
+                        +{rec.netGain5GW.toFixed(1)} xP
+                      </Text>
+                    </View>
                   </View>
-                  <ThemedText style={styles.transferArrow}>→</ThemedText>
-                  <View style={styles.playerIn}>
-                    <PlayerCard
-                      name={rec.buy.web_name}
-                      team={rec.buy.team_short_name}
-                      position={rec.buy.position}
-                      price={rec.buy.now_cost}
-                      form={rec.buy.form}
-                      player_image={true}
-                      player={rec.buy}
-                      statusColor="#44FF44"
-                    />
+
+                  <View style={styles.transferPair}>
+                    <View style={styles.playerCol}>
+                      <View
+                        style={[
+                          styles.directionPill,
+                          {
+                            backgroundColor: colors.priceFallSoft,
+                            borderRadius: radii.pill,
+                          },
+                        ]}
+                      >
+                        <Ionicons name="arrow-up-circle" size={12} color={colors.transferOut} />
+                        <Text style={[typography.micro, TabularNums, { color: colors.transferOut }]}>
+                          {t('out_label')} · £{(rec.sellingPrice / 10).toFixed(1)}m
+                        </Text>
+                      </View>
+                      <PlayerCard
+                        name={rec.sell.web_name}
+                        team={rec.sell.team_short_name}
+                        position={rec.sell.position}
+                        price={rec.sellingPrice}
+                        form={String(rec.sell.form ?? '0')}
+                        player_image
+                        player={rec.sell}
+                        statusColor={colors.transferOut}
+                        cardWidth={112}
+                      />
+                    </View>
+
+                    <View
+                      style={[
+                        styles.swapCircle,
+                        {
+                          backgroundColor: colors.primarySoft,
+                          borderRadius: radii.pill,
+                        },
+                      ]}
+                    >
+                      <Ionicons
+                        name={isRTL ? 'arrow-back' : 'arrow-forward'}
+                        size={18}
+                        color={colors.primary}
+                      />
+                    </View>
+
+                    <View style={styles.playerCol}>
+                      <View
+                        style={[
+                          styles.directionPill,
+                          {
+                            backgroundColor: colors.priceRiseSoft,
+                            borderRadius: radii.pill,
+                          },
+                        ]}
+                      >
+                        <Ionicons name="arrow-down-circle" size={12} color={colors.transferIn} />
+                        <Text style={[typography.micro, TabularNums, { color: colors.transferIn }]}>
+                          {t('in_label')} · £{(rec.buyPrice / 10).toFixed(1)}m
+                        </Text>
+                      </View>
+                      <PlayerCard
+                        name={rec.buy.web_name}
+                        team={rec.buy.team_short_name}
+                        position={rec.buy.position}
+                        price={rec.buyPrice}
+                        form={String(rec.buy.form ?? '0')}
+                        player_image
+                        player={rec.buy}
+                        statusColor={colors.transferIn}
+                        cardWidth={112}
+                      />
+                    </View>
+                  </View>
+
+                  <View
+                    style={[
+                      styles.reasonBox,
+                      {
+                        backgroundColor: colors.surfaceSubtle,
+                        borderRadius: radii.md,
+                      },
+                    ]}
+                  >
+                    <Ionicons name="bulb-outline" size={16} color={colors.warning} />
+                    <Text
+                      style={[
+                        typography.caption,
+                        {
+                          color: colors.textSecondary,
+                          flex: 1,
+                          writingDirection: isRTL ? 'rtl' : 'ltr',
+                        },
+                      ]}
+                    >
+                      {formatSingleReason(rec)}
+                    </Text>
                   </View>
                 </View>
-                <ThemedText style={styles.recommendationReason}>{rec.reason}</ThemedText>
-              </View>
-            ))
+              );
+            })
           )}
-        </ThemedView>
+
+          {doubleRecommendations.length > 0 && (
+            <View style={styles.comboSection}>
+              <View style={styles.sectionPad}>
+                <SectionHeader
+                  title={t('double_combos')}
+                  subtitle={t('double_combos_sub')}
+                  icon="git-compare-outline"
+                />
+              </View>
+
+              {doubleRecommendations.map((combo, index) => (
+                <View
+                  key={`combo-${combo.legs[0].sell.id}-${combo.legs[1].sell.id}-${index}`}
+                  style={[
+                    styles.recCard,
+                    shadows.sm,
+                    {
+                      backgroundColor: colors.surface,
+                      borderColor: colors.border,
+                      borderRadius: radii.lg,
+                    },
+                  ]}
+                >
+                  <View style={styles.recBadgeRow}>
+                    <View
+                      style={[
+                        styles.typeBadge,
+                        {
+                          backgroundColor: combo.hitJustified
+                            ? colors.warningSoft
+                            : colors.primarySoft,
+                          borderRadius: radii.pill,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          typography.micro,
+                          { color: combo.hitJustified ? colors.warning : colors.primary },
+                        ]}
+                      >
+                        {combo.hitJustified ? t('hit_combo') : t('two_free_transfers')}
+                      </Text>
+                    </View>
+
+                    <View
+                      style={[
+                        styles.gainPill,
+                        {
+                          backgroundColor: colors.priceRiseSoft,
+                          borderRadius: radii.pill,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          typography.captionMedium,
+                          TabularNums,
+                          { color: colors.priceRise },
+                        ]}
+                      >
+                        +{combo.combinedNetGain5GW.toFixed(1)} xP
+                      </Text>
+                    </View>
+                  </View>
+
+                  {combo.legs.map((leg, legIdx) => (
+                    <View
+                      key={`${leg.sell.id}-${leg.buy.id}-${legIdx}`}
+                      style={[
+                        styles.comboLegRow,
+                        {
+                          backgroundColor: colors.surfaceSubtle,
+                          borderRadius: radii.md,
+                        },
+                      ]}
+                    >
+                      <Text style={[typography.captionMedium, { color: colors.transferOut, flex: 1 }]}>
+                        {leg.sell.web_name} (£{(leg.sellingPrice / 10).toFixed(1)}m)
+                      </Text>
+                      <Ionicons
+                        name={isRTL ? 'arrow-back' : 'arrow-forward'}
+                        size={14}
+                        color={colors.primary}
+                      />
+                      <Text
+                        style={[
+                          typography.captionMedium,
+                          { color: colors.transferIn, flex: 1, textAlign: 'right' },
+                        ]}
+                      >
+                        {leg.buy.web_name} (£{(leg.buyPrice / 10).toFixed(1)}m)
+                      </Text>
+                    </View>
+                  ))}
+
+                  <Text
+                    style={[
+                      typography.caption,
+                      {
+                        color: colors.textSecondary,
+                        writingDirection: isRTL ? 'rtl' : 'ltr',
+                      },
+                    ]}
+                  >
+                    {formatComboReason(combo)}
+                  </Text>
+                </View>
+              ))}
+            </View>
+          )}
+        </View>
       )}
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1 },
-  header: { padding: 16, marginBottom: 16 },
-  title: { fontSize: 24, fontWeight: 'bold' },
-  filterContainer: { flexDirection: 'row', justifyContent: 'space-around', padding: 16 },
-  filterButton: {
-    paddingVertical: 8,
+  container: {
+    flex: 1,
+  },
+  scrollContent: {
+    paddingTop: 14,
+    paddingBottom: 32,
+    gap: 16,
+  },
+  filterPad: {
     paddingHorizontal: 16,
-    borderRadius: 20,
-    backgroundColor: '#E9E9EB',
   },
-  filterButtonActive: { backgroundColor: '#3D619B' },
-  filterText: { fontSize: 14, fontWeight: '500' },
-  filterTextActive: { color: '#FFFFFF' },
-  section: { padding: 16, marginBottom: 16 },
-  sectionTitle: { fontSize: 18, fontWeight: '600', marginBottom: 12 },
-  noIdMessage: {
-    fontSize: 16,
-    fontStyle: 'italic',
-    marginBottom: 16,
-    textAlign: 'center',
+  section: {
+    gap: 10,
   },
-  recommendationContainer: { marginBottom: 24 },
+  sectionPad: {
+    paddingHorizontal: 16,
+    marginBottom: 2,
+  },
+  infoBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    marginHorizontal: 16,
+    padding: 12,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  emptyCard: {
+    marginHorizontal: 16,
+    padding: 24,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
+    gap: 8,
+  },
+  recCard: {
+    marginHorizontal: 16,
+    padding: 14,
+    borderWidth: StyleSheet.hairlineWidth,
+    gap: 12,
+  },
+  recBadgeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  typeBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+  },
+  gainPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
   transferPair: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 8,
+    gap: 8,
   },
-  playerOut: { flex: 1 },
-  playerIn: { flex: 1 },
-  transferArrow: { fontSize: 24, marginHorizontal: 8 },
-  recommendationReason: {
-    fontSize: 14,
-    fontStyle: 'italic',
-    marginTop: 4,
-    textAlign: 'center',
+  playerCol: {
+    flex: 1,
+    alignItems: 'center',
+    gap: 6,
+  },
+  directionPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+  },
+  swapCircle: {
+    width: 34,
+    height: 34,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  reasonBox: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    padding: 10,
+  },
+  comboSection: {
+    gap: 10,
+    marginTop: 8,
+  },
+  comboLegRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
   },
 });

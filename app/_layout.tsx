@@ -1,41 +1,124 @@
+import {
+  NotoKufiArabic_600SemiBold,
+  NotoKufiArabic_700Bold,
+} from '@expo-google-fonts/noto-kufi-arabic';
+import {
+  NotoSansArabic_400Regular,
+  NotoSansArabic_500Medium,
+  NotoSansArabic_600SemiBold,
+} from '@expo-google-fonts/noto-sans-arabic';
+import { ThemeProvider as NavigationThemeProvider } from '@react-navigation/native';
+import { useFonts } from 'expo-font';
 import { StatusBar } from 'expo-status-bar';
-import { useEffect } from 'react';
-// import '../src/i18n';
+import React, { useEffect } from 'react';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
+import { InAppNotificationToast } from '@/src/components/InAppNotificationToast';
+import { LanguageProvider, useLanguage } from '@/src/context/LanguageContext';
+import { ThemeProvider, useTheme } from '@/src/context/ThemeContext';
+import { navigateGlobal } from '@/src/navigation/navigationRef';
 import { StackNavigator } from '@/src/navigation/StackNavigator';
-import { useLanguageStore } from '../src/stores/languageStore';
-import { useThemeStore } from '../src/stores/themeStore';
+import {
+  attachNotificationListeners,
+  getCurrentPermissionStatus,
+  syncScheduledNotifications,
+} from '@/src/services/notificationService';
+import { useFPLStore } from '@/src/stores/fplStore';
+import { useNotificationStore } from '@/src/stores/notificationStore';
 
-export default function RootLayout() {
-  const theme = useThemeStore((state) => state.theme);
-  const language = useLanguageStore((state) => state.language);
+function RootLayoutContent() {
+  const { isDark, colors, navigationTheme } = useTheme();
+  const { language } = useLanguage();
+  const {
+    teamId,
+    currentGameweek,
+    events,
+    fixtures,
+    players,
+    userTeam,
+    managerHistory,
+    freeTransfers,
+    hydrateUserData,
+    fetchGlobalData,
+    fetchUserTeam,
+    fetchManagerEntry,
+  } = useFPLStore();
+  const { prefs, hydrated: prefsHydrated, hydratePreferences } =
+    useNotificationStore();
 
   useEffect(() => {
-    // Initialize any app-wide configurations here
+    hydrateUserData();
+    hydratePreferences();
+    getCurrentPermissionStatus();
+    fetchGlobalData();
+  }, [hydrateUserData, hydratePreferences, fetchGlobalData]);
+
+  // Silent background team & profile sync once hydrated + global GW ready
+  useEffect(() => {
+    if (!teamId || !currentGameweek) return;
+    fetchUserTeam(currentGameweek, { silent: true });
+    fetchManagerEntry();
+  }, [teamId, currentGameweek, fetchUserTeam, fetchManagerEntry]);
+
+  // Attach foreground & deep-link notification listeners
+  useEffect(() => {
+    return attachNotificationListeners(navigateGlobal);
   }, []);
 
+  // Reschedule local notifications whenever teamId, prefs, language, or GW data updates
+  useEffect(() => {
+    if (!prefsHydrated || events.length === 0) return;
+    syncScheduledNotifications({
+      prefs,
+      language,
+      teamId,
+      events,
+      fixtures,
+      players,
+      userTeam,
+      managerHistory,
+      freeTransfers,
+    });
+  }, [
+    prefsHydrated,
+    prefs,
+    language,
+    teamId,
+    events,
+    fixtures,
+    players,
+    userTeam,
+    managerHistory,
+    freeTransfers,
+  ]);
+
   return (
-    <>
-      <StatusBar style={theme === 'dark' ? 'light' : 'dark'} />
+    <NavigationThemeProvider value={navigationTheme}>
+      <StatusBar
+        style={isDark ? 'light' : 'dark'}
+        backgroundColor={colors.headerBackground}
+      />
       <StackNavigator />
-      {/* <Stack
-        screenOptions={{
-          headerStyle: {
-            backgroundColor: theme === 'dark' ? '#111827' : '#FFFFFF',
-          },
-          headerTintColor: theme === 'dark' ? '#FFFFFF' : '#000000',
-          headerTitleStyle: {
-            fontWeight: 'bold',
-          },
-          contentStyle: {
-            backgroundColor: theme === 'dark' ? '#111827' : '#FFFFFF',
-          },
-        }}
-      >
-        <Stack.Screen
-          name="(tabs)"
-          options={{ headerShown: false }}
-        />
-      </Stack> */}
-    </>
+      <InAppNotificationToast />
+    </NavigationThemeProvider>
+  );
+}
+
+export default function RootLayout() {
+  useFonts({
+    NotoKufiArabic_600SemiBold,
+    NotoKufiArabic_700Bold,
+    NotoSansArabic_400Regular,
+    NotoSansArabic_500Medium,
+    NotoSansArabic_600SemiBold,
+  });
+
+  return (
+    <GestureHandlerRootView style={{ flex: 1 }}>
+      <ThemeProvider>
+        <LanguageProvider>
+          <RootLayoutContent />
+        </LanguageProvider>
+      </ThemeProvider>
+    </GestureHandlerRootView>
   );
 }

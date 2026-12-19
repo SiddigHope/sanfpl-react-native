@@ -1,16 +1,17 @@
-import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
 import React from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
-import { useThemeStore } from '../stores/themeStore';
+import { StyleSheet, Text, View } from 'react-native';
+import { getFdrColors, TabularNums } from '@/constants/theme';
+import { useLanguage } from '@/src/context/LanguageContext';
+import { useTheme } from '@/src/context/ThemeContext';
 import PlayerImage from './PlayerImage';
 import TeamLogo from './TeamLogo';
 import TeamShirt from './TeamShirt';
+import { AvailabilityFlag, CaptainBadge, ScalePressable } from './ui';
 
-interface PlayerCardProps {
+export interface PlayerCardProps {
   name: string;
   team: string;
-  position: string;
+  position: string | number;
   price: number;
   points?: number;
   form: string;
@@ -19,180 +20,428 @@ interface PlayerCardProps {
   type?: string;
   shirt?: boolean;
   logo?: boolean;
-  player?: object | any;
+  player?: any;
   opta_code?: string;
   isBenchGoalkeeper?: boolean;
   isBenched?: boolean;
   player_image?: boolean;
-  statusColor?: string | any;
+  statusColor?: string;
   isCaptain?: boolean;
   isViceCaptain?: boolean;
   opponent_short_name?: string;
+  opponentBadgeLabel?: string;
+  opponentFdr?: number;
+  provisionalBonus?: number;
+  autoSubStatus?: 'subbed_in' | 'subbed_out' | null;
+  hideBottomStat?: boolean;
+  cardWidth?: number;
+  compact?: boolean;
 }
 
 export const PlayerCard: React.FC<PlayerCardProps> = ({
   player,
   name,
   team,
-  position,
   price,
   points,
-  form,
   onPress,
   selected = false,
   type = 'price',
   logo = false,
   shirt = false,
-  opta_code = null,
   player_image = false,
-  isBenchGoalkeeper = false,
-  isBenched = false,
   statusColor,
   isCaptain = false,
   isViceCaptain = false,
-  opponent_short_name
+  opponent_short_name,
+  opponentBadgeLabel,
+  opponentFdr,
+  provisionalBonus = 0,
+  autoSubStatus = null,
+  hideBottomStat = false,
+  cardWidth,
+  compact = false,
 }) => {
-  const theme = useThemeStore((state) => state.theme);
+  const { colors, radii, shadows } = useTheme();
+  const { t } = useLanguage();
+
+  const resolvedWidth = cardWidth ?? (compact ? 68 : 78);
+  const visualSize = Math.max(28, Math.min(40, Math.round(resolvedWidth * 0.48)));
+
+  const borderColor = selected
+    ? colors.primary
+    : isCaptain
+      ? colors.captain
+      : statusColor || colors.border;
+
+  const borderWidth = selected || isCaptain ? 2 : statusColor ? 1.5 : StyleSheet.hairlineWidth;
+
+  const hasFlag = Boolean(player?.status && player.status !== 'a');
+
+  const bottomValue = hideBottomStat
+    ? null
+    : type === 'points'
+      ? `${points ?? 0}`
+      : type === 'price'
+        ? `£${(price / 10).toFixed(1)}m`
+        : null;
+
+  const isBlankOpponent =
+    opponentBadgeLabel === 'BGW' || opponentFdr === 0;
+  const fdrStyle =
+    opponentBadgeLabel && !isBlankOpponent
+      ? getFdrColors(opponentFdr ?? 3, colors)
+      : {
+          background: colors.surfaceMuted,
+          text: colors.textSecondary,
+          border: colors.borderStrong,
+        };
 
   return (
-    <Pressable onPress={onPress} disabled={!onPress}>
-      <ThemedView
-        style={[styles.container,
-        selected && styles.selected,
-        isBenchGoalkeeper && { marginRight: 30 },
-        isBenched && { marginTop: 5 },
-        isCaptain && styles.captainCard
+    <ScalePressable
+      onPress={onPress}
+      disabled={!onPress}
+      scaleTo={0.96}
+      haptic="selection"
+      style={styles.pressable}
+    >
+      <View
+        style={[
+          styles.container,
+          shadows.sm,
+          {
+            width: resolvedWidth,
+            backgroundColor: colors.surface,
+            borderColor,
+            borderWidth,
+            borderRadius: radii.sm + 2,
+            opacity: autoSubStatus === 'subbed_out' ? 0.68 : 1,
+          },
+          selected && {
+            backgroundColor: colors.surfaceElevated,
+          },
         ]}
       >
+        {opponentBadgeLabel ? (
+          <View
+            style={[
+              styles.opponentCornerBadge,
+              {
+                backgroundColor: fdrStyle.background,
+                borderColor: fdrStyle.border,
+                borderRadius: radii.xs,
+              },
+            ]}
+          >
+            <Text
+              numberOfLines={1}
+              style={[styles.opponentCornerText, { color: fdrStyle.text }]}
+            >
+              {opponentBadgeLabel}
+            </Text>
+          </View>
+        ) : autoSubStatus ? (
+          <View
+            style={[
+              styles.liveCornerBadge,
+              {
+                backgroundColor:
+                  autoSubStatus === 'subbed_in'
+                    ? colors.successSoft
+                    : colors.dangerSoft,
+                borderColor:
+                  autoSubStatus === 'subbed_in' ? colors.success : colors.danger,
+                borderRadius: radii.xs,
+              },
+            ]}
+          >
+            <Text
+              numberOfLines={1}
+              style={[
+                styles.liveCornerText,
+                {
+                  color:
+                    autoSubStatus === 'subbed_in'
+                      ? colors.success
+                      : colors.danger,
+                },
+              ]}
+            >
+              {autoSubStatus === 'subbed_in'
+                ? `↑ ${t('auto_sub_in')}`
+                : `↓ ${t('auto_sub_out')}`}
+            </Text>
+          </View>
+        ) : provisionalBonus > 0 ? (
+          <View
+            style={[
+              styles.liveCornerBadge,
+              {
+                backgroundColor: colors.warningSoft,
+                borderColor: colors.warning,
+                borderRadius: radii.xs,
+              },
+            ]}
+          >
+            <Text
+              numberOfLines={1}
+              style={[
+                styles.liveCornerText,
+                TabularNums,
+                { color: colors.warning, writingDirection: 'ltr' },
+              ]}
+            >
+              {t('provisional_bps_badge', { bps: provisionalBonus })}
+            </Text>
+          </View>
+        ) : null}
+
+        {!opponentBadgeLabel && autoSubStatus && provisionalBonus > 0 ? (
+          <View
+            style={[
+              styles.bpsSecondaryBadge,
+              {
+                backgroundColor: colors.warningSoft,
+                borderColor: colors.warning,
+                borderRadius: radii.xs,
+              },
+            ]}
+          >
+            <Text
+              numberOfLines={1}
+              style={[
+                styles.liveCornerText,
+                TabularNums,
+                { color: colors.warning, writingDirection: 'ltr' },
+              ]}
+            >
+              +{provisionalBonus}
+            </Text>
+          </View>
+        ) : null}
+
+        {hasFlag && (
+          <View
+            style={
+              opponentBadgeLabel || autoSubStatus || provisionalBonus > 0
+                ? styles.flagBottomRightPosition
+                : styles.flagTopLeftPosition
+            }
+          >
+            <AvailabilityFlag
+              status={player?.status}
+              chance={player?.chance_of_playing_next_round}
+              compact
+            />
+          </View>
+        )}
+
         {isCaptain && (
-          <View style={styles.captainBadge}>
-            <ThemedText style={styles.captainText}>C</ThemedText>
+          <View style={styles.captainPosition}>
+            <CaptainBadge type="C" size={18} />
           </View>
         )}
-        {isViceCaptain && (
-          <View style={styles.viceCaptainBadge}>
-            <ThemedText style={styles.captainText}>V</ThemedText>
+        {!isCaptain && isViceCaptain && (
+          <View style={styles.captainPosition}>
+            <CaptainBadge type="V" size={18} />
           </View>
         )}
-        {shirt && <TeamShirt image={player?.element_type === 1 ? `${player?.team_code}_1` : player?.team_code} />}
-        {player_image && <PlayerImage image={player?.code} />}
-        {logo && <TeamLogo code={team} />}
-        <ThemedView style={styles.header}>
-          <ThemedText style={styles.name}>{name}</ThemedText>
-          {/* <ThemedText style={styles.team}>{team}</ThemedText> */}
-        </ThemedView>
 
-        {opponent_short_name && (
-          <View style={styles.detailItem}>
-            <ThemedText style={styles.team}>{opponent_short_name}</ThemedText>
-          </View>
-        )}
-        <View style={styles.details}>
-          {type === 'points' ? (
-            <View style={styles.detailItem}>
-              {/* <ThemedText style={styles.label}>PTS</ThemedText> */}
-              <ThemedText style={styles.value}>{points}</ThemedText>
-            </View>
-          ) : type === "price" ? (
-            <View style={styles.detailItem}>
-              {/* <ThemedText style={styles.label}>£</ThemedText> */}
-              <ThemedText style={styles.value}>{(price / 10).toFixed(1)}m</ThemedText>
-            </View>
-          ) : null}
-
+        <View
+          style={[
+            styles.visualWrap,
+            opponentBadgeLabel ? { marginTop: 6 } : undefined,
+          ]}
+        >
+          {shirt && (
+            <TeamShirt
+              size={visualSize}
+              image={player?.element_type === 1 ? `${player?.team_code}_1` : player?.team_code}
+            />
+          )}
+          {player_image && (
+            <PlayerImage
+              width={visualSize}
+              height={Math.round(visualSize * 1.15)}
+              image={player?.code}
+            />
+          )}
+          {logo && <TeamLogo size={visualSize} code={team} />}
         </View>
-      </ThemedView>
-    </Pressable>
+
+        <View
+          style={[
+            styles.namePill,
+            {
+              backgroundColor: colors.surfaceSubtle,
+              borderTopColor: colors.hairline,
+            },
+          ]}
+        >
+          <Text
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            minimumFontScale={0.78}
+            style={[styles.name, { color: colors.text }]}
+          >
+            {name}
+          </Text>
+        </View>
+
+        {(opponent_short_name || bottomValue !== null) && (
+          <View style={styles.footer}>
+            {opponent_short_name ? (
+              <Text
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.8}
+                style={[styles.opponent, { color: colors.textSecondary }]}
+              >
+                {opponent_short_name}
+              </Text>
+            ) : null}
+
+            {bottomValue !== null ? (
+              <View
+                style={[
+                  styles.statPill,
+                  {
+                    backgroundColor:
+                      type === 'points' ? colors.primarySoft : colors.surfaceMuted,
+                    borderRadius: radii.xs,
+                  },
+                ]}
+              >
+                <Text
+                  numberOfLines={1}
+                  style={[
+                    styles.statText,
+                    TabularNums,
+                    {
+                      color: type === 'points' ? colors.primary : colors.text,
+                    },
+                  ]}
+                >
+                  {bottomValue}
+                </Text>
+              </View>
+            ) : null}
+          </View>
+        )}
+      </View>
+    </ScalePressable>
   );
 };
 
 const styles = StyleSheet.create({
+  pressable: {
+    marginHorizontal: 2,
+    marginVertical: 3,
+  },
   container: {
-    borderRadius: 6,
-    paddingVertical: 5,
-    paddingHorizontal: 12,
-    marginVertical: 6,
-    marginHorizontal: 3,
-    shadowColor: '#1d0f0fff',
-    shadowOffset: {
-      width: 0,
-      height: 2,
-    },
-    shadowOpacity: 0.1,
-    shadowRadius: 3,
-    elevation: 3,
     alignItems: 'center',
-    borderColor: '#ccc',
+    paddingTop: 6,
+    paddingBottom: 5,
+    position: 'relative',
+  },
+  opponentCornerBadge: {
+    position: 'absolute',
+    top: -7,
+    left: -5,
+    zIndex: 5,
+    paddingHorizontal: 5,
+    paddingVertical: 1.5,
     borderWidth: 1,
-    // backgroundColor: 'rgba(0, 0, 0, 0.2)',
+    maxWidth: 58,
   },
-  selected: {
-    borderWidth: 2,
-    borderColor: '#3D619B',
+  opponentCornerText: {
+    fontSize: 9,
+    lineHeight: 11,
+    fontWeight: '800',
+    letterSpacing: -0.1,
   },
-  header: {
-    // flexDirection: 'row',
-    // justifyContent: 'space-between',
+  liveCornerBadge: {
+    position: 'absolute',
+    top: -7,
+    left: -5,
+    zIndex: 5,
+    paddingHorizontal: 5,
+    paddingVertical: 1.5,
+    borderWidth: 1,
+    maxWidth: 60,
+  },
+  bpsSecondaryBadge: {
+    position: 'absolute',
+    bottom: 22,
+    left: -5,
+    zIndex: 4,
+    paddingHorizontal: 4,
+    paddingVertical: 1,
+    borderWidth: 1,
+  },
+  liveCornerText: {
+    fontSize: 8.5,
+    lineHeight: 10.5,
+    fontWeight: '800',
+    letterSpacing: -0.1,
+  },
+  flagTopLeftPosition: {
+    position: 'absolute',
+    top: -6,
+    left: -6,
+    zIndex: 4,
+  },
+  flagBottomRightPosition: {
+    position: 'absolute',
+    bottom: 22,
+    right: -5,
+    zIndex: 4,
+  },
+  captainPosition: {
+    position: 'absolute',
+    top: -7,
+    right: -7,
+    zIndex: 5,
+  },
+  visualWrap: {
     alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 4,
+  },
+  namePill: {
     width: '100%',
-    // marginBottom: 8,
+    paddingHorizontal: 4,
+    paddingVertical: 3,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    alignItems: 'center',
   },
   name: {
-    fontSize: 12,
-    fontWeight: '600',
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: -0.1,
+    textAlign: 'center',
   },
-  team: {
+  footer: {
+    width: '100%',
+    alignItems: 'center',
+    paddingHorizontal: 4,
+    paddingTop: 3,
+    gap: 2,
+  },
+  opponent: {
     fontSize: 10,
-    opacity: 0.8,
+    fontWeight: '600',
+    textAlign: 'center',
   },
-  details: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
+  statPill: {
+    width: '100%',
+    paddingVertical: 2,
+    paddingHorizontal: 4,
     alignItems: 'center',
-  },
-  detailItem: {
-    alignItems: 'center',
-    // flex: 1
-  },
-  label: {
-    fontSize: 12,
-    opacity: 0.6,
-    marginBottom: 2,
-  },
-  value: {
-    fontSize: 14,
-    fontWeight: '500',
-    // textAlign: 'center',
-  },
-  captainCard: {
-    borderColor: '#FFD700',
-    borderWidth: 2,
-  },
-  captainBadge: {
-    position: 'absolute',
-    top: -8,
-    right: -8,
-    width: 20,
-    height: 20,
-    borderRadius: 10,
-    backgroundColor: '#FFD700',
     justifyContent: 'center',
-    alignItems: 'center',
   },
-  viceCaptainBadge: {
-    position: 'absolute',
-    top: -8,
-    right: -8,
-    width: 20,
-    height: 20,
-    borderRadius: 10,
-    backgroundColor: '#C0C0C0',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  captainText: {
-    fontSize: 12,
-    fontWeight: 'bold',
-    color: '#000000',
+  statText: {
+    fontSize: 11,
+    fontWeight: '700',
   },
 });

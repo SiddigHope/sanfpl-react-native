@@ -1,28 +1,30 @@
-import { ThemedText } from '@/components/themed-text';
-import { ThemedView } from '@/components/themed-view';
-import { useNavigation } from '@react-navigation/native';
+import { Ionicons } from '@expo/vector-icons';
 import React from 'react';
-import { StyleSheet, TouchableOpacity, View } from 'react-native';
-import { useThemeStore } from '../stores/themeStore';
+import { StyleSheet, Text, View } from 'react-native';
+import { TabularNums } from '@/constants/theme';
+import { useLanguage } from '@/src/context/LanguageContext';
+import { useTheme } from '@/src/context/ThemeContext';
 import useNav from '../utils/navigationHelper';
 import PlayerImage from './PlayerImage';
+import { AvailabilityFlag, PositionBadge, ScalePressable } from './ui';
 
-interface PlayerCardStatsProps {
+export interface PlayerCardStatsProps {
   name: string;
   team: string;
-  position: string;
+  position: string | number;
   price: number;
   points: number;
   form: string;
   onPress?: () => void;
   selected?: boolean;
-  player?: any | object;
+  player?: any;
   photo?: string | object;
+  opta_code?: string | number;
   showPhoto?: boolean;
-  statusColor?: string | any;
+  statusColor?: string;
   disabled?: boolean;
-  progress?: number | any;
-  height?: number | any;
+  progress?: number;
+  height?: number;
 }
 
 export const PlayerCardStats: React.FC<PlayerCardStatsProps> = ({
@@ -36,115 +38,190 @@ export const PlayerCardStats: React.FC<PlayerCardStatsProps> = ({
   onPress,
   disabled = false,
   selected = false,
-  photo = null,
   showPhoto = false,
   statusColor,
-  progress,
   height,
 }) => {
-  const theme = useThemeStore((state) => state.theme);
-  const navigation = useNavigation()
-  const { navigate } = useNav()
-  // console.log(player.code);
+  const { colors, radii, shadows, typography } = useTheme();
+  const { t, isRTL } = useLanguage();
+  const { navigate } = useNav();
 
   const handlePress = () => {
-    navigate('PlayerInfo', { playerId: player.id })
-  }
+    if (player?.id) {
+      navigate('PlayerInfo', { playerId: player.id, playerName: name });
+    }
+  };
 
   return (
-    <TouchableOpacity onPress={onPress ?? handlePress} disabled={disabled}>
-      <ThemedView
-        style={[styles.container, styles.details, { justifyContent: 'center' }, statusColor && {...styles.overlay, borderColor: statusColor}, height && {height: height, overflow: 'hidden'}  ]}
-        >
-      {/* {statusColor && <View style={[styles.overlay, {backgroundColor: statusColor}]}/>} */}
-        {showPhoto && <PlayerImage width={50} height={80} image={player?.code} />}
-        <ThemedView
-          style={[selected && styles.selected, showPhoto && { flex: 1, marginHorizontal: 10 }]}
-        >
-          <View style={styles.header}>
-            <ThemedText style={styles.name}>{name}</ThemedText>
-            <ThemedText style={styles.team}>{team}</ThemedText>
+    <ScalePressable
+      onPress={onPress ?? handlePress}
+      disabled={disabled}
+      scaleTo={0.98}
+      haptic="selection"
+      style={styles.pressable}
+    >
+      <View
+        style={[
+          styles.card,
+          shadows.sm,
+          {
+            backgroundColor: colors.surface,
+            borderColor: selected ? colors.primary : colors.border,
+            borderWidth: selected ? 1.5 : StyleSheet.hairlineWidth,
+            borderRadius: radii.md,
+          },
+          height ? { height, overflow: 'hidden' } : undefined,
+        ]}
+      >
+        {statusColor ? (
+          <View style={[styles.accentBar, { backgroundColor: statusColor }]} />
+        ) : null}
+
+        {showPhoto && (
+          <View
+            style={[
+              styles.avatarFrame,
+              {
+                backgroundColor: colors.surfaceSubtle,
+                borderColor: colors.hairline,
+                borderRadius: radii.sm,
+              },
+            ]}
+          >
+            <PlayerImage width={44} height={54} image={player?.code} />
+          </View>
+        )}
+
+        <View style={styles.content}>
+          <View style={styles.topRow}>
+            <View style={styles.identity}>
+              <Text
+                numberOfLines={1}
+                style={[typography.bodySemibold, { color: colors.text, flexShrink: 1 }]}
+              >
+                {name}
+              </Text>
+              <AvailabilityFlag
+                status={player?.status}
+                chance={player?.chance_of_playing_next_round}
+                compact
+              />
+            </View>
+
+            <View style={styles.badges}>
+              <Text style={[typography.captionMedium, { color: colors.textSecondary }]}>
+                {team}
+              </Text>
+              <PositionBadge position={position} compact />
+            </View>
           </View>
 
-          <View style={styles.details}>
-            <View style={styles.detailItem}>
-              <ThemedText style={styles.label}>POS</ThemedText>
-              <ThemedText style={styles.value}>{position}</ThemedText>
+          <View style={[styles.metricsRow, { borderTopColor: colors.hairline }]}>
+            <View style={styles.metricCell}>
+              <Text style={[typography.statLabel, { color: colors.textMuted }]}>
+                {t('price')}
+              </Text>
+              <Text style={[styles.metricValue, TabularNums, { color: colors.text }]}>
+                £{(price / 10).toFixed(1)}m
+              </Text>
             </View>
 
-            <View style={styles.detailItem}>
-              <ThemedText style={styles.label}>£</ThemedText>
-              <ThemedText style={styles.value}>{(price / 10).toFixed(1)}m</ThemedText>
+            <View style={styles.metricCell}>
+              <Text style={[typography.statLabel, { color: colors.textMuted }]}>
+                {t('pts_short')}
+              </Text>
+              <Text style={[styles.metricValue, TabularNums, { color: colors.primary }]}>
+                {points}
+              </Text>
             </View>
 
-            <View style={styles.detailItem}>
-              <ThemedText style={styles.label}>PTS</ThemedText>
-              <ThemedText style={styles.value}>{points}</ThemedText>
-            </View>
-
-            <View style={styles.detailItem}>
-              <ThemedText style={styles.label}>FORM</ThemedText>
-              <ThemedText style={styles.value}>{form}</ThemedText>
+            <View style={styles.metricCell}>
+              <Text style={[typography.statLabel, { color: colors.textMuted }]}>
+                {t('form')}
+              </Text>
+              <Text style={[styles.metricValue, TabularNums, { color: colors.text }]}>
+                {form}
+              </Text>
             </View>
           </View>
-        </ThemedView>
-      </ThemedView>
+        </View>
 
-    </TouchableOpacity>
+        {!disabled && (
+          <Ionicons
+            name={isRTL ? 'chevron-back' : 'chevron-forward'}
+            size={16}
+            color={colors.textMuted}
+            style={styles.chevron}
+          />
+        )}
+      </View>
+    </ScalePressable>
   );
 };
 
 const styles = StyleSheet.create({
-  container: {
-    borderRadius: 12,
-    padding: 12,
-    marginVertical: 6,
+  pressable: {
+    marginVertical: 5,
     marginHorizontal: 16,
-    shadowColor: '#000',
-    shadowOffset: {
-      width: 0,
-      height: 2,
-    },
-    shadowOpacity: 0.1,
-    shadowRadius: 3,
-    elevation: 3,
   },
-  selected: {
-    borderWidth: 2,
-    borderColor: '#3D619B',
-  },
-  header: {
+  card: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 8,
+    paddingVertical: 12,
+    paddingHorizontal: 12,
+    gap: 12,
+    overflow: 'hidden',
+    position: 'relative',
   },
-  name: {
-    fontSize: 16,
-    fontWeight: '600',
+  accentBar: {
+    position: 'absolute',
+    start: 0,
+    top: 0,
+    bottom: 0,
+    width: 3.5,
   },
-  team: {
-    fontSize: 14,
-    opacity: 0.8,
+  avatarFrame: {
+    borderWidth: StyleSheet.hairlineWidth,
+    paddingTop: 3,
+    paddingHorizontal: 2,
+    overflow: 'hidden',
   },
-  details: {
+  content: {
+    flex: 1,
+    gap: 8,
+  },
+  topRow: {
     flexDirection: 'row',
+    alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 8,
+  },
+  identity: {
+    flex: 1,
+    flexDirection: 'row',
     alignItems: 'center',
+    gap: 6,
   },
-  detailItem: {
+  badges: {
+    flexDirection: 'row',
     alignItems: 'center',
+    gap: 6,
   },
-  label: {
-    fontSize: 12,
-    opacity: 0.6,
-    marginBottom: 2,
+  metricsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingTop: 8,
+    borderTopWidth: StyleSheet.hairlineWidth,
   },
-  value: {
+  metricCell: {
+    gap: 2,
+  },
+  metricValue: {
     fontSize: 14,
-    fontWeight: '500',
+    fontWeight: '700',
   },
-  overlay: {
-    borderWidth: 0.5,
-  }
+  chevron: {
+    marginStart: 2,
+  },
 });
